@@ -95,9 +95,9 @@
     {
       "id": "disclaimer",
       "section": "dashboard_overview",
-      "term": "Educational disclaimer",
-      "simple": "All output is for learning only — not licensed financial advice.",
-      "bangla": "শুধু শিক্ষামূলক — লাইসেন্সপ্রাপ্ত আর্থিক পরামর্শ নয়।",
+      "term": "Personal agent note",
+      "simple": "Output is your agent's analysis for your own accounts, on end-of-day data.",
+      "bangla": "আপনার নিজের অ্যাকাউন্টের জন্য আপনার এজেন্টের বিশ্লেষণ।",
       "investor": "Use as one input among many; verify with annual reports.",
       "trader": "Always apply your own stop and size rules.",
       "good": "Treat as research assistant",

@@ -1,6 +1,6 @@
 import glossaryData from '../../../../skills/financial-terms-educator/assets/glossary.json' with { type: 'json' };
 
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 type VerdictFn = (v: number) => [string, string];
 

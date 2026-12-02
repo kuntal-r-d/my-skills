@@ -385,6 +385,7 @@ const VALID_PANELS = new Set([
   'discover',
   'portfolio',
   'watchlist',
+  'calls',
   'setups',
   'briefing',
   'glossary',
@@ -450,6 +451,8 @@ async function loadPanelData(panel, { ticker } = {}) {
       return loadOverview();
     case 'portfolio':
       return loadPortfolio();
+    case 'calls':
+      return loadAgentCalls();
     case 'briefing':
       return loadBriefing();
     case 'setups':
@@ -2115,6 +2118,118 @@ async function loadJournal() {
   });
 }
 
+
+// ---- Agent calls panel ---------------------------------------------------------------------
+const callEsc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const callMoney = (v) => (v != null && !Number.isNaN(Number(v)) ? `৳${Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 })}` : '—');
+const callPct = (v) => (v != null ? `<span class="${v >= 0 ? 'pos' : 'neg'}">${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}%</span>` : '—');
+
+function renderCallRow(c, withButtons) {
+  const px = c.price != null ? Number(c.price) : null;
+  const levels = [c.stop != null ? `stop ${c.stop}` : '', c.target != null ? `target ${c.target}` : ''].filter(Boolean).join(' · ');
+  const actionClass = ['BUY', 'ADD'].includes(c.action) ? 'pos' : ['TRIM', 'SELL', 'REVIEW'].includes(c.action) ? 'neg' : '';
+  const done = c.status === 'acted' && c.executed_price != null
+    ? `${c.executed_qty ?? ''} @ ${c.executed_price}${c.matched_by ? ` (${c.matched_by})` : ''}`
+    : '';
+  const buttons = withButtons
+    ? `<button type="button" class="btn-sm call-act" data-id="${c.id}" data-status="acted">Followed</button>
+       <button type="button" class="btn-sm call-act" data-id="${c.id}" data-status="ignored">Ignore</button>`
+    : '';
+  return `<tr>
+    <td>${callEsc(c.callDate)}</td><td>${callEsc(c.broker ?? c.book)}</td><td><strong>${callEsc(c.symbol)}</strong></td>
+    <td class="${actionClass}"><strong>${callEsc(c.action)}</strong></td>
+    <td>${px != null ? callMoney(px) : '—'}</td><td>${c.qty ?? '—'}</td><td>${callEsc(levels) || '—'}</td>
+    <td class="call-reason">${callEsc(c.reason ?? '')}</td>
+    <td>${callEsc(c.status)}${done ? `<div class="muted">${callEsc(done)}</div>` : ''}</td>
+    <td>${c.followReturnPct != null ? callPct(c.followReturnPct) : '—'}</td>
+    <td>${buttons}</td></tr>`;
+}
+
+function renderCallsTable(calls, withButtons) {
+  if (!calls.length) return '<p class="muted">Nothing here.</p>';
+  return `<table><thead><tr><th>Date</th><th>Account</th><th>Ticker</th><th>Call</th><th>Price</th><th>Qty</th><th>Levels</th><th>Why</th><th>Status</th><th>If followed</th><th></th></tr></thead><tbody>${calls.map((c) => renderCallRow(c, withButtons)).join('')}</tbody></table>`;
+}
+
+function renderScorecard(sc) {
+  if (!sc || !sc.total_calls) return '<p class="muted">No calls logged yet. Your agent\'s daily calls will be scored here against what you actually did.</p>';
+  const card = (label, value, sub) => `<div class="broker-metric"><div class="broker-metric-value">${value}</div><div class="broker-metric-label">${label}${sub ? ` <span class="muted">${sub}</span>` : ''}</div></div>`;
+  const s = sc.by_status ?? {};
+  return `<div class="portfolio-broker-account-metrics">
+    ${card('Follow rate', sc.follow_rate_pct != null ? `${sc.follow_rate_pct}%` : '—', `${s.acted ?? 0} followed / ${s.ignored ?? 0} ignored / ${s.expired ?? 0} expired / ${s.open ?? 0} open`)}
+    ${card('If you followed every call', callPct(sc.if_all_followed?.avg_return_pct), `avg per call, n=${sc.if_all_followed?.n ?? 0}`)}
+    ${card('What you actually did', callPct(sc.what_you_did?.avg_return_pct), `avg per decided call, n=${sc.what_you_did?.n ?? 0}`)}
+    ${card('Followed calls', callPct(sc.followed?.avg_return_pct), `win rate ${sc.followed?.win_rate_pct ?? '—'}%`)}
+    ${card('Ignored calls (would have been)', callPct(sc.ignored?.avg_return_pct), `win rate ${sc.ignored?.win_rate_pct ?? '—'}%`)}
+    ${card('Edge of following', sc.edge_followed_minus_ignored_pct != null ? callPct(sc.edge_followed_minus_ignored_pct) : '—', 'followed − ignored, % points')}
+  </div><p class="muted">${callEsc(sc.method ?? '')}</p>`;
+}
+
+async function loadAgentCalls() {
+  const host = $('#calls-open');
+  if (!host) return;
+  try {
+    const [openData, allData, board, pf] = await Promise.all([
+      api('/api/advisor/calls?status=open&limit=100'),
+      api('/api/advisor/calls?limit=60'),
+      api('/api/advisor/scorecard'),
+      api('/api/portfolio'),
+    ]);
+    const cash = pf.metrics?.cash ?? {};
+    const row = (label, c) => (c
+      ? `<span><strong>${label}</strong> deployable ${callMoney(c.deployable_cash_bdt)} (purchasing power ${callMoney(c.purchasing_power_bdt)} − reserve ${callMoney(c.cash_reserve_bdt)})${c.receivable_bdt ? ` · dividends receivable ${callMoney(c.receivable_bdt)} (not cash)` : ''}</span>`
+      : '');
+    $('#calls-cash').innerHTML = [row('IDLC', cash.IDLC), row('BRAC', cash.BRAC)].filter(Boolean).join(' &nbsp;|&nbsp; ')
+      + ` &nbsp; <form id="calls-reserve-form" class="toolbar wrap" style="display:inline-flex;gap:.4rem">
+          <select name="book"><option value="investment">IDLC</option><option value="trading">BRAC</option></select>
+          <input type="number" name="cash_reserve_bdt" min="0" step="any" placeholder="Reserve ৳" />
+          <button type="submit" class="btn-sm">Set reserve</button></form>`;
+    const calls = openData.calls ?? [];
+    $('#calls-meta').textContent = `${calls.length} open · ${allData.count} recent`;
+    host.innerHTML = calls.length
+      ? renderCallsTable(calls, true)
+      : '<p class="muted">No open calls. Your agent posts today\'s actions here after the daily run.</p>';
+    $('#calls-scorecard').innerHTML = renderScorecard(board);
+    $('#calls-history').innerHTML = renderCallsTable((allData.calls ?? []).filter((c) => c.status !== 'open'), false);
+  } catch (e) {
+    host.innerHTML = `<p class="neg">${callEsc(e.message || 'Could not load calls')}</p>`;
+  }
+}
+
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest?.('.call-act');
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    await api(`/api/advisor/calls/${btn.dataset.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: btn.dataset.status }),
+    });
+    showToast(btn.dataset.status === 'acted' ? 'Marked as followed' : 'Marked as ignored', 'ok');
+    await loadAgentCalls();
+  } catch (err) {
+    showToast(err.message, 'error');
+    btn.disabled = false;
+  }
+});
+
+document.addEventListener('submit', async (e) => {
+  const form = e.target.closest?.('#calls-reserve-form');
+  if (!form) return;
+  e.preventDefault();
+  const fd = new FormData(form);
+  const reserve = String(fd.get('cash_reserve_bdt') ?? '').trim();
+  if (reserve === '') return;
+  await api(`/api/portfolio/account?book=${encodeURIComponent(fd.get('book'))}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cash_reserve_bdt: Number(reserve) }),
+  });
+  showToast('Cash reserve saved', 'ok');
+  await loadAgentCalls();
+});
+bindClick('#load-calls', loadAgentCalls);
+
 let lastBriefingPayload = null;
 
 async function loadBriefing() {
@@ -2859,6 +2974,8 @@ $('#portfolio-account-summary')?.addEventListener('submit', async (e) => {
   const lb = String(fd.get('loan_balance_bdt') ?? '').trim();
   const pp = String(fd.get('purchasing_power_bdt') ?? '').trim();
   const equity = String(fd.get('equity_bdt') ?? '').trim();
+  const reserve = String(fd.get('cash_reserve_bdt') ?? '').trim();
+  if (reserve !== '') body.cash_reserve_bdt = Number(reserve);
   if (lb !== '') body.loan_balance_bdt = Number(lb);
   else body.loan_balance_bdt = null;
   if (pp !== '') body.purchasing_power_bdt = Number(pp);

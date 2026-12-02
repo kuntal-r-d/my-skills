@@ -6,6 +6,8 @@ export const LIQUIDITY_FLOOR_BDT = 10_000_000;
 export const SECTOR_CAP = 0.30;
 export const HEAT_CAP = 0.06;
 export const PROXY_POSITION_RISK = 0.01;
+/** Round-trip allowance so a cash-capped buy still fits after the 0.40% commission. */
+export const COMMISSION_BUFFER = 1.004;
 
 export function num(x: unknown, defaultVal = 0.0): number {
   try {
@@ -107,6 +109,8 @@ export function computeSizing(
   atrV: number,
   reasoning: string[],
   flags: string[],
+  /** Cash you can actually deploy (purchasing power - reserve). Undefined = no cash cap. */
+  deployableCash?: number | null,
 ): SizedTrade {
   const { entry, stop_loss: stop } = levels;
   const riskPerShare = entry - stop;
@@ -124,6 +128,17 @@ export function computeSizing(
     reasoning.push(
       `Size capped by min(Kelly 25%=${roundBdt(kellyValue)}, 5% per-position=${roundBdt(posCapValue)} BDT) -> ${roundBdt(capValue)} BDT ceiling.`,
     );
+  }
+
+  if (deployableCash != null && Number.isFinite(deployableCash) && entry > 0) {
+    const cashShares = Math.max(0, Math.floor(deployableCash / (entry * COMMISSION_BUFFER)));
+    if (shares > cashShares) {
+      shares = cashShares;
+      flags.push('capped_by_deployable_cash');
+      reasoning.push(
+        `Size capped by deployable cash ${roundBdt(deployableCash)} BDT (purchasing power minus reserve, incl. ~0.4% commission) -> ${cashShares} shares.`,
+      );
+    }
   }
 
   const atrRatio = atrV / entry;

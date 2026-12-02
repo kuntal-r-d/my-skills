@@ -1,4 +1,4 @@
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 const DISCOUNT_RATE = 0.15;
 const TERMINAL_GROWTH = 0.03;

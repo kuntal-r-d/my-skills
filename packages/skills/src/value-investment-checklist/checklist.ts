@@ -1,6 +1,6 @@
 import { buildCriterionEducation } from '@stock-buddy/core';
 
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 const BUCKET_WEIGHTS = {
   buffett: 0.35,

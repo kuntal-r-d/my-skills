@@ -144,12 +144,14 @@ describe('DSE trading rules', () => {
     process.env.STOCK_BUDDY_COMMISSION_RATE = 'junk';
     expect(getCommissionRate()).toBe(DEFAULT_COMMISSION_RATE);
   });
-  it('defaults to educational mode unless STOCK_BUDDY_ADVISORY_MODE opts in', () => {
+  it('defaults to personal-agent mode; STOCK_BUDDY_ADVISORY_MODE=0/educational opts out for shared use', () => {
     delete process.env.STOCK_BUDDY_ADVISORY_MODE;
-    expect(isAdvisoryMode()).toBe(false);
+    expect(isAdvisoryMode()).toBe(true);
     process.env.STOCK_BUDDY_ADVISORY_MODE = '1';
     expect(isAdvisoryMode()).toBe(true);
     process.env.STOCK_BUDDY_ADVISORY_MODE = 'educational';
+    expect(isAdvisoryMode()).toBe(false);
+    process.env.STOCK_BUDDY_ADVISORY_MODE = '0';
     expect(isAdvisoryMode()).toBe(false);
   });
 });

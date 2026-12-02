@@ -10,6 +10,7 @@ import {
   getLatestMacro,
   getNews,
   getOhlcv,
+  getAllPortfolioPositions,
   getPortfolioPositions,
   getResearchMemo,
   getResearchSources,
@@ -327,7 +328,7 @@ export async function handleDataTool(
     case 'get_portfolio': {
       const account = await getDefaultAccount(db);
       if (!account) return { error: 'No portfolio account configured' };
-      const positions = await getPortfolioPositions(db, account.id);
+      const positions = await getAllPortfolioPositions(db);
       const totalValue = positions.reduce((s, p) => s + p.position.qty * p.position.avgCost, 0);
       return {
         account: {

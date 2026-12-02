@@ -469,8 +469,7 @@ window.AnalysisUI = (function () {
       }).join('');
     }
 
-    html += `<p class="agent-edu-disclaimer muted">Educational analysis only — not financial advice. Verify important numbers in annual reports and DSE filings.</p>`;
-    html += `<p class="agent-edu-disclaimer-bn muted" lang="bn">শিক্ষামূলক বিশ্লেষণ মাত্র — আর্থিক পরামর্শ নয়। গুরুত্বপূর্ণ সংখ্যা বার্ষিক প্রতিবেদন ও DSE ফাইলিংয়ে যাচাই করুন।</p>`;
+    html += `<p class="agent-edu-disclaimer muted">Your agent's analysis for your own accounts. Verify important numbers in annual reports and DSE filings.</p>`;
 
     return html;
   }
@@ -1845,10 +1844,17 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
         + `</div></div>`;
     }
 
+    const cash = m.cash ?? {};
+    const cashRow = (label, c) => (c
+      ? `<div class="broker-metric"><div class="broker-metric-value">${fmtMoney(c.deployable_cash_bdt)}</div><div class="broker-metric-label">${label} deployable (PP ${fmtMoney(c.purchasing_power_bdt)} − reserve ${fmtMoney(c.cash_reserve_bdt)})</div></div>`
+        + (c.receivable_bdt ? `<div class="broker-metric"><div class="broker-metric-value">${fmtMoney(c.receivable_bdt)}</div><div class="broker-metric-label">${label} dividends receivable (not cash)</div></div>` : '')
+      : '');
+    const cashBlock = `<div class="portfolio-broker-account-metrics">${cashRow('IDLC', cash.IDLC)}${cashRow('BRAC', cash.BRAC)}</div>`;
+
     return `<div class="portfolio-broker-bar">
       <div class="portfolio-broker-books">
-        ${bookMetrics(inv, 'Investment', 'broker-metric-primary')}
-        ${bookMetrics(tr, 'Momentum', 'broker-metric-trading')}
+        ${bookMetrics(inv, 'IDLC · Investment', 'broker-metric-primary')}
+        ${bookMetrics(tr, 'BRAC · Trading', 'broker-metric-trading')}
       </div>
       <div class="portfolio-broker-account-metrics">
         <div class="broker-metric">
@@ -1864,9 +1870,11 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
           <div class="broker-metric-label">PP</div>
         </div>
       </div>
+      ${cashBlock}
       <form class="portfolio-broker-edit toolbar wrap" id="portfolio-broker-form">
         <label>LB <input type="number" name="loan_balance_bdt" step="any" placeholder="Loan balance" value="${lb != null ? lb : ''}" /></label>
         <label>PP <input type="number" name="purchasing_power_bdt" step="any" placeholder="Purchasing power" value="${pp != null ? pp : ''}" /></label>
+        <label>Reserve <input type="number" name="cash_reserve_bdt" step="any" min="0" placeholder="Cash reserve" value="${account?.cash_reserve_bdt ?? 0}" /></label>
         <label>Equity <input type="number" name="equity_bdt" step="any" placeholder="Equity" value="${equity != null ? equity : ''}" /></label>
         <button type="submit" class="btn-sm">Save account</button>
         <span class="muted">Book totals are computed from holdings (last close × qty). Broker fields sync manually.</span>
@@ -1876,7 +1884,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
 
   function renderPortfolioSummary(portfolio) {
     const purpose = portfolio?.purpose ?? 'investment';
-    const bookLabel = purpose === 'trading' ? 'Momentum' : 'Investment';
+    const bookLabel = purpose === 'trading' ? 'BRAC trading' : 'IDLC investment';
     if (!portfolio?.positions?.length) {
       return `<span class="muted">${purpose === 'trading' ? 'No trading positions — add fills below or move from investment.' : 'No investment positions.'}</span>`;
     }
@@ -3339,7 +3347,7 @@ D) PERSIST research lineage
 E) REPORT
    • Value grade (GPA), passed/total, list any remaining ⏳ rows
    • Sources used · as_of dates
-   Educational analysis only. Not financial advice.`;
+   Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.`;
   }
 
   function claudeTickerCompletePrompt(symbol, pendingLabels) {
@@ -3384,7 +3392,7 @@ AFTER ALL SYMBOLS — summary table:
 | Symbol | Value grade | Evaluated | ⏳ left | Ingest OK? | Memo saved? |
 
 Sort by most ⏳ rows first. Flag ingest failures (0 OHLCV, empty fundamentals).
-Educational analysis only. Not financial advice.`;
+Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.`;
   }
 
   function claudeWatchlistBatchPrompt(symbols, purpose) {
@@ -4058,7 +4066,7 @@ Educational analysis only. Not financial advice.`;
       <div class="verdict-banner">
         <p class="verdict-title">${title}</p>
         <p class="verdict-body">${esc(typeof reasoning === 'string' ? reasoning : JSON.stringify(reasoning))}</p>
-        <p class="verdict-disclaimer">Educational analysis only — not financial advice.</p>
+        <p class="verdict-disclaimer">Your agent's analysis for your own accounts.</p>
       </div>`;
   }
 

@@ -45,6 +45,7 @@
       </div>
       <div class="nav-group">
         <span class="nav-group-label">My DSE</span>
+        <button type="button" class="tab" data-panel="calls">Agent calls</button>
         <button type="button" class="tab" data-panel="setups">Setups</button>
         <button type="button" class="tab" data-panel="portfolio">Portfolio</button>
         <button type="button" class="tab" data-panel="watchlist">Watchlist</button>
@@ -220,12 +221,12 @@
       <div id="portfolio-hero" class="portfolio-hero-host"></div>
       <div id="portfolio-claude-prompts" class="claude-prompt-host"></div>
       <div id="portfolio-account-summary" class="meta-bar"></div>
-      <p class="muted">Pick a book (Investment / Momentum) from the <strong>View</strong> switch above, then Holdings, Journal, or Charts.</p>
+      <p class="muted">Pick a book (IDLC investment / BRAC trading) from the <strong>View</strong> switch above, then Holdings, Journal, or Charts.</p>
       <div class="portfolio-books">
 
         <section class="portfolio-book" data-book="investment">
           <div class="portfolio-book-head">
-            <h3>Investment</h3>
+            <h3>IDLC &middot; Investment</h3>
             <div id="portfolio-investment-summary" class="meta-bar"></div>
           </div>
           <nav class="book-view-tabs" role="tablist" data-book="investment">
@@ -282,7 +283,7 @@
 
         <section class="portfolio-book" data-book="trading">
           <div class="portfolio-book-head">
-            <h3>Momentum</h3>
+            <h3>BRAC &middot; Trading</h3>
             <div id="portfolio-trading-summary" class="meta-bar"></div>
           </div>
           <div id="portfolio-trading-mirror" class="portfolio-mirror-banner-wrap"></div>
@@ -412,10 +413,29 @@
       <div id="journal-list"></div>
     </section>
 
+    <section id="panel-calls" class="panel">
+      <div class="toolbar wrap">
+        <div>
+          <h2 class="page-heading">Your agent's calls</h2>
+          <span id="calls-meta" class="muted"></span>
+        </div>
+        <div>
+          <button type="button" id="load-calls" class="btn-sm">Refresh</button>
+        </div>
+      </div>
+      <div id="calls-cash" class="meta-bar"></div>
+      <h3>Today's actions</h3>
+      <div id="calls-open" class="table-wrap"></div>
+      <h3>Scorecard</h3>
+      <div id="calls-scorecard"></div>
+      <h3>Call history</h3>
+      <div id="calls-history" class="table-wrap"></div>
+    </section>
+
     <section id="panel-briefing" class="panel briefing-panel-wrap">
       <div class="briefing-toolbar toolbar wrap">
         <div class="briefing-toolbar-title">
-          <h2 class="briefing-page-title">Pre-market briefing</h2>
+          <h2 class="briefing-page-title">Today's briefing</h2>
           <span id="briefing-as-of" class="muted briefing-as-of"></span>
         </div>
         <div class="briefing-toolbar-actions">
@@ -524,8 +544,8 @@
   </main>
 
   <footer class="footer" id="app-footer">
-    <strong>Educational analysis only — not financial advice.</strong>
-    Verify live prices and company filings on DSE before acting. Stock Buddy scores reflect historical data, not future price moves.
+    <strong>Your personal investment agent.</strong>
+    Calls are built on end-of-day DSE data for your IDLC (investment) and BRAC (trading) accounts. Confirm live prices before ordering; stop hits are always reviewed together before any sale.
   </footer>
   <div id="portfolio-fills-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="portfolio-fills-title">
     <div class="modal-backdrop" data-close-modal="portfolio-fills"></div>

@@ -1,4 +1,4 @@
-export const MOMENTUM_DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const MOMENTUM_DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 export function gradeFromScore(score: number): string {
   if (score >= 0.9) return 'A+';

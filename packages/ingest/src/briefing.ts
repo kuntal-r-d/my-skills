@@ -5,7 +5,7 @@ import {
   getLatestAnalysisSnapshot,
   getLatestMacro,
   getOhlcv,
-  getPortfolioPositions,
+  getAllPortfolioPositions,
   listImportantNews,
   listTrackedPlans,
   listTradeSetupRows,
@@ -82,7 +82,7 @@ export async function runDailyBriefing(db: Db): Promise<Record<string, unknown>>
 
   const positions: Record<string, unknown>[] = [];
   if (account) {
-    const rows = await getPortfolioPositions(db, account.id);
+    const rows = await getAllPortfolioPositions(db);
     for (const { position, symbol } of rows) {
       const ohlcv = await getOhlcv(db, position.tickerId, { limit: 20 });
       const last = ohlcv[ohlcv.length - 1];

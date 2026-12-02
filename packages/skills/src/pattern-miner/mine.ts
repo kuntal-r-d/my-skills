@@ -1,6 +1,6 @@
 import * as ind from '@stock-buddy/core';
 
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 const DEFAULTS = { min_occurrences: 8, forward_days: 5, success_threshold: 0.6 };
 const N_PATTERNS = 4;

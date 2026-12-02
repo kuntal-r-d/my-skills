@@ -274,6 +274,6 @@ export function paperScoreboard(
       ]),
     ),
     trades,
-    note: 'Educational paper trading. P&L is gross of commission; fills use the conservative end-of-day model in plan-eval.ts.',
+    note: 'Paper trading of the agent calls. P&L is gross of commission; fills use the conservative end-of-day model in plan-eval.ts.',
   };
 }

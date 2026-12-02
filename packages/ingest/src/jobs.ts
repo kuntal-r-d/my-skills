@@ -6,7 +6,7 @@ import {
   getLatestFundamentals,
   getOhlcv,
   getShareholding,
-  getPortfolioPositions,
+  getAllPortfolioPositions,
   getWatchlistSymbols,
   recordIngestRun,
   recordPredictionOutcome,
@@ -91,7 +91,7 @@ async function portfolioAndWatchlistSymbols(db: Db): Promise<string[]> {
   const symbols = new Set(await getWatchlistSymbols(db));
   const account = await getDefaultAccount(db);
   if (account) {
-    const positions = await getPortfolioPositions(db, account.id);
+    const positions = await getAllPortfolioPositions(db);
     for (const p of positions) symbols.add(p.symbol);
   }
   return [...symbols];
@@ -732,6 +732,7 @@ export async function ingestDaily(
   symbols: string[];
   indexes: Record<string, number>;
   paper_trades_updated: number;
+  advisor: { matched: number; stop_reviews: string[]; expired: number; scored: number };
 }> {
   const started = new Date();
   const runAnalysis = opts.analysis ?? true;
@@ -798,6 +799,20 @@ export async function ingestDaily(
     console.warn('[ingest:daily] paper-trade evaluation failed:', err);
   }
 
+  // Agent calls: link real position changes to open calls, raise "review with Kuntal" calls for any
+  // stop that was touched (never an auto-sell), expire stale calls, and re-score every call.
+  const advisor = { matched: 0, stop_reviews: [] as string[], expired: 0, scored: 0 };
+  try {
+    const { matchAdvisorCalls, createStopHitReviews, evaluateAdvisorCalls } = await import('@stock-buddy/db');
+    advisor.matched = (await matchAdvisorCalls(db)).length;
+    advisor.stop_reviews = await createStopHitReviews(db);
+    const ev = await evaluateAdvisorCalls(db);
+    advisor.expired = ev.expired;
+    advisor.scored = ev.scored;
+  } catch (err) {
+    console.warn('[ingest:daily] advisor-call evaluation failed:', err);
+  }
+
   try {
     const { maybeRefreshSectorInsightsOnDaily } = await import('./sector-insights-llm.js');
     await maybeRefreshSectorInsightsOnDaily(db);
@@ -812,7 +827,7 @@ export async function ingestDaily(
     startedAt: started,
   });
 
-  return { news_rows: newsRows, retagged_news: retagged, ohlcv, analysis, symbols, indexes, paper_trades_updated: paperTradesUpdated };
+  return { news_rows: newsRows, retagged_news: retagged, ohlcv, analysis, symbols, indexes, paper_trades_updated: paperTradesUpdated, advisor };
 }
 
 /** REQ-012: record snapshot outcomes when future prices are available. */

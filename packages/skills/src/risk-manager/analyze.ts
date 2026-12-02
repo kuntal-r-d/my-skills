@@ -18,7 +18,7 @@ import {
   minBarsForStructure,
 } from './structure-strategy.js';
 
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 export const SKILL = 'risk-manager';
 
 export type RiskStrategyId = 'atr' | 'structure';
@@ -35,8 +35,9 @@ function buildStrategyResult(input: {
   sector?: string;
   reasoning: string[];
   flags: string[];
+  deployableCash?: number | null;
 }): Record<string, unknown> {
-  const { strategy, levels, atrV, capital, riskPct, mode, ms, portfolio, sector, reasoning, flags } =
+  const { strategy, levels, atrV, capital, riskPct, mode, ms, portfolio, sector, reasoning, flags, deployableCash } =
     input;
 
   const riskPerShare = levels.entry - levels.stop_loss;
@@ -46,7 +47,7 @@ function buildStrategyResult(input: {
   const capShares = levels.entry > 0 ? capValue / levels.entry : 0;
   const capped = rawShares > capShares;
 
-  const sized = computeSizing(levels, capital, riskPct, atrV, reasoning, flags);
+  const sized = computeSizing(levels, capital, riskPct, atrV, reasoning, flags, deployableCash);
   const { rating, gates, score } = evaluateGates({
     mode,
     ms,
@@ -107,6 +108,7 @@ export function analyze(data: Record<string, unknown>): Record<string, unknown> 
 
   const account = (data.account as Record<string, unknown>) ?? {};
   const capital = num(account.capital_bdt);
+  const deployableCash = account.deployable_cash_bdt != null ? num(account.deployable_cash_bdt) : null;
   if (capital <= 0) return { skill: SKILL, error: 'account.capital_bdt must be > 0' };
   let riskPct = num(account.risk_per_trade_pct, 1.0);
   if (riskPct <= 0) riskPct = 1.0;
@@ -140,6 +142,7 @@ export function analyze(data: Record<string, unknown>): Record<string, unknown> 
     ms,
     portfolio,
     sector,
+    deployableCash,
     reasoning: atrReasoning(atrV, atrLevels),
     flags: [],
   });
@@ -155,6 +158,7 @@ export function analyze(data: Record<string, unknown>): Record<string, unknown> 
     ms,
     portfolio,
     sector,
+    deployableCash,
     reasoning: structureSeed.reasoning,
     flags: structureSeed.flags,
   });

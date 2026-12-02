@@ -459,6 +459,39 @@ export async function getDefaultAccount(db: Db) {
   return rows[0] ?? null;
 }
 
+/** All broker accounts (IDLC investment book, BRAC trading book). */
+export async function listPortfolioAccounts(db: Db) {
+  return db.select().from(portfolioAccounts).orderBy(portfolioAccounts.id);
+}
+
+/**
+ * The account that funds a book. Falls back to the default account when no account is tagged
+ * for that book (legacy single-account databases).
+ */
+export async function getAccountForPurpose(db: Db, purpose: 'investment' | 'trading') {
+  const rows = await db.select().from(portfolioAccounts).where(eq(portfolioAccounts.book, purpose)).limit(1);
+  return rows[0] ?? (await getDefaultAccount(db));
+}
+
+/** Cash you can deploy right now: purchasing power minus the configured reserve (never negative). */
+export function deployableCashBdt(account: {
+  purchasingPowerBdt?: number | null;
+  cashReserveBdt?: number | null;
+}): number {
+  const pp = account.purchasingPowerBdt ?? 0;
+  const reserve = account.cashReserveBdt ?? 0;
+  return Math.max(0, pp - Math.max(0, reserve));
+}
+
+/** Positions across every account (both books), optionally filtered to one book. */
+export async function getAllPortfolioPositions(db: Db, purpose?: PortfolioPurpose) {
+  return db
+    .select({ position: portfolioPositions, symbol: tickers.symbol })
+    .from(portfolioPositions)
+    .innerJoin(tickers, eq(portfolioPositions.tickerId, tickers.id))
+    .where(purpose ? eq(portfolioPositions.purpose, purpose) : undefined);
+}
+
 export type PortfolioPurpose = 'investment' | 'trading';
 export type PositionUpsertMode = 'add' | 'replace';
 
@@ -1276,7 +1309,17 @@ export async function movePortfolioPosition(
 export async function setAccount(
   db: Db,
   accountId: number,
-  data: { capitalBdt?: number; riskPerTradePct?: number; label?: string; loanBalanceBdt?: number | null; purchasingPowerBdt?: number | null },
+  data: {
+    capitalBdt?: number;
+    riskPerTradePct?: number;
+    label?: string;
+    loanBalanceBdt?: number | null;
+    purchasingPowerBdt?: number | null;
+    cashReserveBdt?: number;
+    receivableBdt?: number;
+    brokerLabel?: string | null;
+    notes?: string | null;
+  },
 ) {
   await db
     .update(portfolioAccounts)
@@ -1286,6 +1329,10 @@ export async function setAccount(
       ...(data.label !== undefined ? { label: data.label } : {}),
       ...(data.loanBalanceBdt !== undefined ? { loanBalanceBdt: data.loanBalanceBdt } : {}),
       ...(data.purchasingPowerBdt !== undefined ? { purchasingPowerBdt: data.purchasingPowerBdt } : {}),
+      ...(data.cashReserveBdt !== undefined ? { cashReserveBdt: Math.max(0, data.cashReserveBdt) } : {}),
+      ...(data.receivableBdt !== undefined ? { receivableBdt: Math.max(0, data.receivableBdt) } : {}),
+      ...(data.brokerLabel !== undefined ? { brokerLabel: data.brokerLabel } : {}),
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
       updatedAt: new Date(),
     })
     .where(eq(portfolioAccounts.id, accountId));

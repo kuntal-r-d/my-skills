@@ -137,6 +137,18 @@ export const portfolioAccounts = sqliteTable('portfolio_accounts', {
   riskPerTradePct: real('risk_per_trade_pct').notNull().default(1.0),
   loanBalanceBdt: real('loan_balance_bdt'),
   purchasingPowerBdt: real('purchasing_power_bdt'),
+  /** Broker / BO account this book lives in, e.g. 'IDLC' (investment) or 'BRAC' (trading). */
+  brokerLabel: text('broker_label'),
+  /** Which book this account funds: 'investment' | 'trading'. */
+  book: text('book'),
+  /** Cash held back (e.g. for a migration); deployable cash = purchasing power - reserve. */
+  cashReserveBdt: real('cash_reserve_bdt').notNull().default(0),
+  /** Declared but not yet received cash (e.g. dividends). Not spendable. */
+  receivableBdt: real('receivable_bdt').notNull().default(0),
+  totalDepositBdt: real('total_deposit_bdt'),
+  realizedGainBdt: real('realized_gain_bdt'),
+  /** Free text: non-DSE holdings (mutual fund units), statement date, etc. */
+  notes: text('notes'),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -416,5 +428,57 @@ export const trackedPlans = sqliteTable(
     index('tracked_plans_ticker_idx').on(table.tickerId, table.signalDate),
     index('tracked_plans_status_idx').on(table.status),
     index('tracked_plans_strategy_idx').on(table.strategy),
+  ],
+);
+
+
+/**
+ * The agent's direct calls to Kuntal (BUY / ADD / TRIM / SELL / HOLD / REVIEW) and what he
+ * actually did about them. Execution fields are filled manually (PATCH) or by auto-match when
+ * the real position changes. Outcome fields are refreshed by the daily evaluator.
+ */
+export const advisorCalls = sqliteTable(
+  'advisor_calls',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    callDate: text('call_date').notNull(),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => portfolioAccounts.id, { onDelete: 'cascade' }),
+    /** 'IDLC' | 'BRAC' - copied from the account's broker label at creation. */
+    broker: text('broker'),
+    book: text('book').notNull().default('investment'),
+    tickerId: integer('ticker_id')
+      .notNull()
+      .references(() => tickers.id, { onDelete: 'cascade' }),
+    action: text('action').notNull(),
+    /** Limit / reference price the call was made at (last close if not given). */
+    price: real('price'),
+    qty: real('qty'),
+    stop: real('stop'),
+    target: real('target'),
+    reason: text('reason'),
+    strategy: text('strategy'),
+    source: text('source'),
+    status: text('status').notNull().default('open'),
+    expiresDate: text('expires_date'),
+    /** Book position at call time; auto-match diffs the live position against these. */
+    baseQty: real('base_qty'),
+    baseAvgCost: real('base_avg_cost'),
+    executedPrice: real('executed_price'),
+    executedQty: real('executed_qty'),
+    executedDate: text('executed_date'),
+    matchedBy: text('matched_by'),
+    note: text('note'),
+    /** Last close at evaluation and the hypothetical return of following the call from `price`. */
+    evalDate: text('eval_date'),
+    evalClose: real('eval_close'),
+    followReturnPct: real('follow_return_pct'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index('advisor_calls_status_idx').on(table.status),
+    index('advisor_calls_ticker_idx').on(table.tickerId, table.callDate),
   ],
 );

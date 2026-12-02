@@ -1,6 +1,6 @@
 import * as ind from '@stock-buddy/core';
 
-export const DISCLAIMER = 'Educational analysis only. Not financial advice.';
+export const DISCLAIMER = 'Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.';
 
 function clamp(x: number, lo = -1.0, hi = 1.0): number {
   return Math.max(lo, Math.min(hi, x));

@@ -1,31 +1,30 @@
 /**
- * Advisory vs educational output mode (STOCK_BUDDY_ADVISORY_MODE).
+ * Output mode (STOCK_BUDDY_ADVISORY_MODE).
  *
- * Default: educational (off) — safe for any shared or public deployment, since only
- * registered research analysts may publish buy/sell calls in Bangladesh.
- * Set STOCK_BUDDY_ADVISORY_MODE=1 (on / true / yes / advisory) in a personal .env to get
- * direct, actionable phrasing for your own portfolio.
+ * Default: PERSONAL AGENT - direct, actionable calls for the owner's own accounts.
+ * Set STOCK_BUDDY_ADVISORY_MODE=0 (off / false / no / educational) only for a shared or public
+ * deployment, where conditions-and-levels phrasing without instructions is the safer output.
  */
 export function isAdvisoryMode(): boolean {
-  const v = (process.env.STOCK_BUDDY_ADVISORY_MODE ?? '0').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'yes' || v === 'on' || v === 'advisory';
+  const v = (process.env.STOCK_BUDDY_ADVISORY_MODE ?? '1').trim().toLowerCase();
+  return !(v === '0' || v === 'false' || v === 'no' || v === 'off' || v === 'educational');
 }
 
 export function getDisclaimer(): string {
   if (isAdvisoryMode()) {
-    return 'Personal investment analysis. Verify live prices and official disclosures before acting.';
+    return 'Your agent\'s calls for your own accounts. End-of-day data - confirm live quotes before ordering; stop hits are reviewed together before any sale.';
   }
-  return 'Educational analysis only. Not financial advice.';
+  return 'Analysis only. Conditions and levels, no instructions to act.';
 }
 
 export function getBriefingFooterNote(): string {
   if (isAdvisoryMode()) {
-    return 'Actionable briefing from your portfolio, watchlist, and stored analysis — confirm levels against live quotes before trading.';
+    return 'Actions for today from your portfolio, watchlist, and stored analysis - confirm levels against live quotes before ordering.';
   }
   return 'Conditions and levels only; no instructions to act.';
 }
 
-/** When false, briefing and skills may use direct buy/sell/hold phrasing. */
+/** When false, briefing and skills use direct buy/sell/hold phrasing. */
 export function shouldStripImperatives(): boolean {
   return !isAdvisoryMode();
 }

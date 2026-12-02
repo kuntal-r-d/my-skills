@@ -120,6 +120,10 @@ async function main(): Promise<void> {
             console.log('  analysis: skipped (--no-analysis)');
           }
           console.log(`  paper trades: ${result.paper_trades_updated} status change(s) after evaluation`);
+          console.log(
+            `  agent calls: ${result.advisor.matched} matched to your trades, ${result.advisor.expired} expired, ${result.advisor.scored} scored` +
+              (result.advisor.stop_reviews.length ? `, STOP REVIEW needed: ${result.advisor.stop_reviews.join(', ')}` : ''),
+          );
         }
         break;
       case 'indexes':

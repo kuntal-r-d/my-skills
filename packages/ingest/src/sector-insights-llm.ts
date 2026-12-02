@@ -81,7 +81,7 @@ async function generateSectorMemo(
     ? { cross_sector_insights: landscape.cross_sector_insights, sectors: landscape.sectors?.slice(0, 6) }
     : { sector: displayName, metrics: detail?.metrics, news: detail?.news?.slice(0, 5), regime: landscape.bangladesh?.regime };
 
-  const system = `You are a DSE macro analyst. Write concise markdown sector macro analysis for Bangladesh investors. Include 4-6 bullet key takeaways. Educational only, not financial advice.`;
+  const system = `You are a DSE macro analyst. Write concise markdown sector macro analysis for Bangladesh investors. Include 4-6 bullet key takeaways. Write for a personal investor managing his own accounts; be direct.`;
   const user = `Scope: ${scope}\nSector: ${scope === 'cross_sector' ? 'cross-sector themes' : displayName}\nAs of: ${asOf}\n\nContext JSON:\n${JSON.stringify(contextPayload, null, 2)}\n\nWrite analysis with ## Summary and bullet points.`;
 
   try {

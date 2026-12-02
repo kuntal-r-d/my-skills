@@ -9,6 +9,16 @@ import {
   loadEnv,
   rowsFromExecute,
   getDefaultAccount,
+  getAccountForPurpose,
+  listPortfolioAccounts,
+  deployableCashBdt,
+  createAdvisorCalls,
+  listAdvisorCalls,
+  updateAdvisorCall,
+  advisorScorecard,
+  matchAdvisorCalls,
+  AdvisorCallError,
+  dhakaToday,
   setAccount,
   getFreshness,
   getLatestAnalysisSnapshot,
@@ -268,13 +278,32 @@ function asyncHandler(fn: (req: Request, res: Response) => Promise<void>) {
 }
 
 function serializePortfolioAccount(account: NonNullable<Awaited<ReturnType<typeof getDefaultAccount>>>) {
+  const pp = account.purchasingPowerBdt ?? null;
   return {
+    id: account.id,
     label: account.label,
+    broker: account.brokerLabel ?? null,
+    book: account.book ?? null,
     capital_bdt: account.capitalBdt,
     risk_per_trade_pct: account.riskPerTradePct,
     loan_balance_bdt: account.loanBalanceBdt ?? null,
-    purchasing_power_bdt: account.purchasingPowerBdt ?? null,
+    purchasing_power_bdt: pp,
+    cash_reserve_bdt: account.cashReserveBdt ?? 0,
+    deployable_cash_bdt: deployableCashBdt(account),
+    receivable_bdt: account.receivableBdt ?? 0,
+    total_deposit_bdt: account.totalDepositBdt ?? null,
+    realized_gain_bdt: account.realizedGainBdt ?? null,
+    notes: account.notes ?? null,
   };
+}
+
+/** Run a per-account operation against each account until one handles it (lot ids are global). */
+async function firstAccountResult<T>(db: ReturnType<typeof getDb>, fn: (accountId: number) => Promise<T | null | undefined>): Promise<T | null> {
+  for (const acc of await listPortfolioAccounts(db)) {
+    const r = await fn(acc.id);
+    if (r) return r;
+  }
+  return null;
 }
 
 function computeBookMetrics(positions: { cost_basis?: number; market_value?: number | null; pnl?: number | null }[]) {
@@ -286,7 +315,7 @@ function computeBookMetrics(positions: { cost_basis?: number; market_value?: num
 }
 
 async function fetchPortfolio(db: ReturnType<typeof getDb>, purpose: PortfolioPurpose) {
-  const account = await getDefaultAccount(db);
+  const account = await getAccountForPurpose(db, purpose);
   if (!account) {
     return { account: null, positions: [], sector_allocation: [], total_cost_basis: 0 };
   }
@@ -727,6 +756,91 @@ app.get('/api/journal', asyncHandler(async (_req, res) => {
   res.json({ plans, stats });
 }));
 
+// ---- Agent calls (personal advisor) -------------------------------------------------------
+
+/** Best-effort: link real position changes to open calls. */
+async function autoMatchCalls() {
+  try {
+    await withDb((db) => matchAdvisorCalls(db));
+  } catch (err) {
+    console.warn('[advisor] auto-match failed:', err);
+  }
+}
+
+app.post('/api/advisor/calls', asyncHandler(async (req, res) => {
+  const body = req.body;
+  const items = Array.isArray(body) ? body : Array.isArray(body?.calls) ? body.calls : body && typeof body === 'object' ? [body] : [];
+  if (!items.length) {
+    res.status(400).json({ error: 'send a call object, an array of calls, or { "calls": [...] }' });
+    return;
+  }
+  const result = await withDb((db) => createAdvisorCalls(db, items));
+  res.status(result.created.length ? 201 : 400).json({
+    ok: result.created.length > 0,
+    created: result.created.length,
+    failed: result.errors.length,
+    calls: result.created,
+    errors: result.errors,
+  });
+}));
+
+app.get('/api/advisor/calls', asyncHandler(async (req, res) => {
+  const q = req.query;
+  const calls = await withDb((db) =>
+    listAdvisorCalls(db, {
+      status: q.status ? String(q.status) : undefined,
+      date: q.date === 'today' ? dhakaToday() : q.date ? String(q.date) : undefined,
+      broker: q.account ? String(q.account) : undefined,
+      symbol: q.ticker ? String(q.ticker) : undefined,
+      since: q.since ? String(q.since) : undefined,
+      limit: q.limit ? Number(q.limit) : undefined,
+    }),
+  );
+  res.json({ calls, count: calls.length });
+}));
+
+app.patch('/api/advisor/calls/:id', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  const b = req.body ?? {};
+  try {
+    const row = await withDb((db) =>
+      updateAdvisorCall(db, id, {
+        status: b.status !== undefined ? String(b.status) : undefined,
+        executedPrice: b.executed_price !== undefined ? (b.executed_price === null ? null : Number(b.executed_price)) : undefined,
+        executedQty: b.executed_qty !== undefined ? (b.executed_qty === null ? null : Number(b.executed_qty)) : undefined,
+        executedDate: b.executed_date !== undefined ? (b.executed_date === null ? null : String(b.executed_date).slice(0, 10)) : undefined,
+        note: b.note !== undefined ? (b.note === null ? null : String(b.note)) : undefined,
+      }),
+    );
+    if (!row) {
+      res.status(404).json({ error: 'call not found' });
+      return;
+    }
+    res.json({ call: row });
+  } catch (err) {
+    if (err instanceof AdvisorCallError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    throw err;
+  }
+}));
+
+app.post('/api/advisor/match', asyncHandler(async (_req, res) => {
+  const matched = await withDb((db) => matchAdvisorCalls(db));
+  res.json({ matched_call_ids: matched });
+}));
+
+app.get('/api/advisor/scorecard', asyncHandler(async (req, res) => {
+  const board = await withDb((db) =>
+    advisorScorecard(db, {
+      since: req.query.since ? String(req.query.since).slice(0, 10) : undefined,
+      broker: req.query.account ? String(req.query.account) : undefined,
+    }),
+  );
+  res.json(board);
+}));
+
 app.get('/api/journal/scoreboard', asyncHandler(async (req, res) => {
   const since = req.query.since ? String(req.query.since).slice(0, 10) : undefined;
   const board = await withDb(async (db) => {
@@ -1073,6 +1187,36 @@ app.get('/api/sectors', asyncHandler(async (_req, res) => {
   res.json(rows);
 }));
 
+// Any successful change to positions / fills / closed trades re-links open agent calls.
+app.use('/api/portfolio', (req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) void autoMatchCalls();
+    });
+  }
+  next();
+});
+
+app.use(async (req, res, next) => {
+  try {
+    const blocked =
+      req.method === 'POST' &&
+      /^\/api\/portfolio\/(sync-trading|move|fills\/[^/]+\/move)$/.test(req.path);
+    if (!blocked) return next();
+    const separate = await withDb(async (db) => {
+      const a = await getAccountForPurpose(db, 'investment');
+      const b = await getAccountForPurpose(db, 'trading');
+      return Boolean(a && b && a.id !== b.id);
+    });
+    if (!separate) return next();
+    res.status(409).json({
+      error: 'IDLC (investment) and BRAC (trading) are separate BO accounts - shares cannot be moved between books. Record a sell in one and a buy in the other.',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post('/api/portfolio/positions', asyncHandler(async (req, res) => {
   const symbol = String(req.body?.symbol ?? '').toUpperCase();
   const qty = Number(req.body?.qty);
@@ -1083,7 +1227,7 @@ app.post('/api/portfolio/positions', asyncHandler(async (req, res) => {
     return;
   }
   const result = await withDb(async (db) => {
-    const account = await getDefaultAccount(db);
+    const account = await getAccountForPurpose(db, purpose);
     if (!account) throw new Error('No portfolio account');
     const before = await getPortfolioPositions(db, account.id, purpose);
     const isNewSymbol = !before.some((r) => r.symbol === symbol);
@@ -1126,7 +1270,7 @@ app.get('/api/portfolio/positions/:symbol/fills', asyncHandler(async (req, res) 
   const symbol = String(req.params.symbol).toUpperCase();
   const purpose = (req.query.purpose === 'trading' ? 'trading' : 'investment') as PortfolioPurpose;
   const data = await withDb(async (db) => {
-    const account = await getDefaultAccount(db);
+    const account = await getAccountForPurpose(db, purpose);
     if (!account) return null;
     const t = await getTickerBySymbol(db, symbol);
     if (!t) return null;
@@ -1183,7 +1327,7 @@ app.patch('/api/portfolio/fills/:id', asyncHandler(async (req, res) => {
   const result = await withDb(async (db) => {
     const account = await getDefaultAccount(db);
     if (!account) throw new Error('No portfolio account');
-    const updated = await updatePortfolioLot(db, account.id, lotId, { qty, price, tradeDate, notes });
+    const updated = await firstAccountResult(db, (id) => updatePortfolioLot(db, id, lotId, { qty, price, tradeDate, notes }));
     if (!updated) return null;
     const t = await db.select().from(tickers).where(eq(tickers.id, updated.tickerId)).limit(1);
     return {
@@ -1218,7 +1362,7 @@ app.delete('/api/portfolio/fills/:id', asyncHandler(async (req, res) => {
   const result = await withDb(async (db) => {
     const account = await getDefaultAccount(db);
     if (!account) throw new Error('No portfolio account');
-    const deleted = await deletePortfolioLot(db, account.id, lotId);
+    const deleted = await firstAccountResult(db, (id) => deletePortfolioLot(db, id, lotId));
     if (!deleted) return null;
     const t = await db.select().from(tickers).where(eq(tickers.id, deleted.tickerId)).limit(1);
     return {
@@ -1239,7 +1383,7 @@ app.delete('/api/portfolio/positions/:symbol', asyncHandler(async (req, res) => 
   const symbol = String(req.params.symbol).toUpperCase();
   const purpose = (req.query.purpose === 'trading' ? 'trading' : 'investment') as PortfolioPurpose;
   await withDb(async (db) => {
-    const account = await getDefaultAccount(db);
+    const account = await getAccountForPurpose(db, purpose);
     const t = await getTickerBySymbol(db, symbol);
     if (account && t) await removePosition(db, account.id, t.id, purpose);
   });
@@ -1303,7 +1447,7 @@ app.post('/api/portfolio/fills/:id/split', asyncHandler(async (req, res) => {
     const account = await getDefaultAccount(db);
     if (!account) throw new Error('No portfolio account');
     try {
-      const split = await splitPortfolioLot(db, account.id, lotId, splitQty, splitPrice);
+      const split = await firstAccountResult(db, (id) => splitPortfolioLot(db, id, lotId, splitQty, splitPrice));
       if (!split) return null;
       const t = await db.select().from(tickers).where(eq(tickers.id, split.tickerId)).limit(1);
       return {
@@ -1436,10 +1580,29 @@ app.get('/api/portfolio', asyncHandler(async (req, res) => {
     const trBook = trading.book_metrics ?? computeBookMetrics(trading.positions ?? []);
     return {
       account,
+      accounts: { investment: investment.account ?? null, trading: trading.account ?? null },
       metrics: {
         loan_balance_bdt: account?.loan_balance_bdt ?? null,
         purchasing_power_bdt: account?.purchasing_power_bdt ?? null,
         equity_bdt: account?.capital_bdt ?? null,
+        cash: {
+          IDLC: investment.account
+            ? {
+                purchasing_power_bdt: investment.account.purchasing_power_bdt,
+                cash_reserve_bdt: investment.account.cash_reserve_bdt,
+                deployable_cash_bdt: investment.account.deployable_cash_bdt,
+                receivable_bdt: investment.account.receivable_bdt,
+              }
+            : null,
+          BRAC: trading.account
+            ? {
+                purchasing_power_bdt: trading.account.purchasing_power_bdt,
+                cash_reserve_bdt: trading.account.cash_reserve_bdt,
+                deployable_cash_bdt: trading.account.deployable_cash_bdt,
+                receivable_bdt: trading.account.receivable_bdt,
+              }
+            : null,
+        },
         investment: {
           total_cost_basis: invBook.total_cost_basis,
           total_market_value: invBook.total_market_value,
@@ -1484,7 +1647,7 @@ app.post('/api/portfolio/closed-trades', asyncHandler(async (req, res) => {
   }
   const purpose = (b.purpose === 'trading' ? 'trading' : 'investment') as PortfolioPurpose;
   const result = await withDb(async (db) => {
-    const account = await getDefaultAccount(db);
+    const account = await getAccountForPurpose(db, purpose);
     if (!account) throw new Error('No portfolio account');
     const t = await ensureTicker(db, ticker);
     const row = await recordClosedTrade(db, account.id, t.id, {
@@ -1518,19 +1681,22 @@ app.delete('/api/portfolio/closed-trades/:id', asyncHandler(async (req, res) => 
 }));
 
 app.patch('/api/portfolio/account', asyncHandler(async (req, res) => {
+  // Pick the account: ?book=trading|investment (or body.book / body.broker BRAC|IDLC); default investment.
+  const sel = String(req.query.book ?? req.body?.book ?? (String(req.body?.broker ?? '').toUpperCase() === 'BRAC' ? 'trading' : 'investment'));
+  const book: PortfolioPurpose = sel === 'trading' ? 'trading' : 'investment';
+  const num = (v: unknown) => (v === null || v === '' ? null : Number(v));
   await withDb(async (db) => {
-    const account = await getDefaultAccount(db);
+    const account = await getAccountForPurpose(db, book);
     if (!account) throw new Error('No portfolio account');
     await setAccount(db, account.id, {
       capitalBdt: req.body?.equity_bdt != null ? Number(req.body.equity_bdt)
         : req.body?.capital_bdt != null ? Number(req.body.capital_bdt) : undefined,
       riskPerTradePct: req.body?.risk_per_trade_pct != null ? Number(req.body.risk_per_trade_pct) : undefined,
-      loanBalanceBdt: req.body?.loan_balance_bdt !== undefined
-        ? (req.body.loan_balance_bdt === null || req.body.loan_balance_bdt === '' ? null : Number(req.body.loan_balance_bdt))
-        : undefined,
-      purchasingPowerBdt: req.body?.purchasing_power_bdt !== undefined
-        ? (req.body.purchasing_power_bdt === null || req.body.purchasing_power_bdt === '' ? null : Number(req.body.purchasing_power_bdt))
-        : undefined,
+      loanBalanceBdt: req.body?.loan_balance_bdt !== undefined ? num(req.body.loan_balance_bdt) : undefined,
+      purchasingPowerBdt: req.body?.purchasing_power_bdt !== undefined ? num(req.body.purchasing_power_bdt) : undefined,
+      cashReserveBdt: req.body?.cash_reserve_bdt != null ? Number(req.body.cash_reserve_bdt) : undefined,
+      receivableBdt: req.body?.receivable_bdt != null ? Number(req.body.receivable_bdt) : undefined,
+      notes: req.body?.notes !== undefined ? (req.body.notes === null ? null : String(req.body.notes)) : undefined,
     });
   });
   res.json({ ok: true });

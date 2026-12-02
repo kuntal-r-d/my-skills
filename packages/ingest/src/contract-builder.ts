@@ -2,7 +2,9 @@ import type { Db } from '@stock-buddy/db';
 import {
   getClosedTrades,
   getClosedTradesSummary,
-  getDefaultAccount,
+  getAccountForPurpose,
+  getAllPortfolioPositions,
+  deployableCashBdt,
   getFreshness,
   getLatestFundamentals,
   getLatestMacro,
@@ -182,12 +184,24 @@ export async function buildTickerContract(
   };
 
   if (opts.includePortfolio) {
-    const account = await getDefaultAccount(db);
+    // Per-book risk: a ticker held in the IDLC investment book is sized/heat-checked against IDLC,
+    // one held in the BRAC trading book against BRAC; a new candidate goes to the trading book for
+    // momentum analysis (daily signals) and the investment book for investment analysis.
+    const allHeld = await getAllPortfolioPositions(db);
+    const heldIn = (purpose: string) => allHeld.some((h) => h.symbol === ticker.symbol && h.position.purpose === purpose);
+    const book: 'investment' | 'trading' = heldIn('investment')
+      ? 'investment'
+      : heldIn('trading')
+        ? 'trading'
+        : (opts.mode ?? 'investment') === 'momentum'
+          ? 'trading'
+          : 'investment';
+    const account = await getAccountForPurpose(db, book);
     if (account) {
-      const positions = await getPortfolioPositions(db, account.id);
+      const positions = await getPortfolioPositions(db, account.id, book);
       const totalValue = positions.reduce((s, p) => s + p.position.qty * p.position.avgCost, 0);
-      const closedTrades = await getClosedTrades(db, account.id, { limit: 200 });
-      const realized = await getClosedTradesSummary(db, account.id);
+      const closedTrades = await getClosedTrades(db, account.id, { limit: 200, purpose: book });
+      const realized = await getClosedTradesSummary(db, account.id, book);
       // Mark each holding at its latest close and flag suspended / non-trading names
       // (no traded bar for > POSITION_STALE_DAYS) so the risk-manager heat gate can use
       // real stops: risk = (close - stop) x qty.
@@ -251,6 +265,11 @@ export async function buildTickerContract(
       contract.account = {
         capital_bdt: account.capitalBdt,
         risk_per_trade_pct: account.riskPerTradePct,
+        broker: account.brokerLabel ?? undefined,
+        book,
+        // Buy sizing is capped by cash you can actually deploy (purchasing power minus reserve).
+        deployable_cash_bdt: deployableCashBdt(account),
+        cash_reserve_bdt: account.cashReserveBdt ?? 0,
       };
       sources.push('db:portfolio');
     } else {

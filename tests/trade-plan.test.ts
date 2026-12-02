@@ -102,6 +102,11 @@ describe('readAccount', () => {
     expect(acc).toEqual({ equity: 250000, risk_pct_per_trade: 2, max_position_pct: 20 });
   });
 
+  it('carries deployable cash when the contract provides it', () => {
+    const acc = readAccount({ account: { capital_bdt: 100000, deployable_cash_bdt: 2649 } });
+    expect(acc?.deployable_cash_bdt).toBe(2649);
+  });
+
   it('returns null without an account', () => {
     expect(readAccount({})).toBeNull();
     expect(readAccount({ account: { capital_bdt: 0 } })).toBeNull();

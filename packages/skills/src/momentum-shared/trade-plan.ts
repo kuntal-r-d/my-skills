@@ -11,6 +11,8 @@ export interface AccountConfig {
   equity: number;
   risk_pct_per_trade: number;
   max_position_pct: number;
+  /** Purchasing power minus reserve for this book; caps buy quantity when present. */
+  deployable_cash_bdt?: number | null;
 }
 
 export interface SizedTradePlan {
@@ -32,7 +34,7 @@ export interface SizedTradePlan {
   risk_pct_per_trade: number;
   max_position_pct: number | null;
   equity: number | null;
-  sizing_capped_by: 'risk' | 'max_position' | null;
+  sizing_capped_by: 'risk' | 'max_position' | 'cash' | null;
   notes: string[];
 }
 
@@ -61,6 +63,9 @@ export function readAccount(data: Record<string, unknown>): AccountConfig | null
     equity,
     risk_pct_per_trade: Number.isFinite(riskPct) && riskPct > 0 ? Math.min(riskPct, 5) : DEFAULT_RISK_PCT,
     max_position_pct: Number.isFinite(maxPosPct) && maxPosPct > 0 ? Math.min(maxPosPct, 100) : DEFAULT_MAX_POSITION_PCT,
+    ...(acc.deployable_cash_bdt != null && Number.isFinite(Number(acc.deployable_cash_bdt))
+      ? { deployable_cash_bdt: Math.max(0, Number(acc.deployable_cash_bdt)) }
+      : {}),
   };
 }
 
@@ -104,17 +109,23 @@ export function buildSizedPlan(opts: {
   let quantity: number | null = null;
   let positionValue: number | null = null;
   let riskAmount: number | null = null;
-  let cappedBy: 'risk' | 'max_position' | null = null;
+  let cappedBy: 'risk' | 'max_position' | 'cash' | null = null;
 
   if (account && opts.direction === 'buy') {
     const riskQty = Math.floor((account.equity * riskPct) / 100 / riskPerShare);
     const capQty = Math.floor((account.equity * account.max_position_pct) / 100 / entry);
-    quantity = Math.max(0, Math.min(riskQty, capQty));
-    cappedBy = quantity === 0 ? null : riskQty <= capQty ? 'risk' : 'max_position';
+    const cashQty =
+      account.deployable_cash_bdt != null ? Math.floor(account.deployable_cash_bdt / (entry * 1.004)) : Infinity;
+    quantity = Math.max(0, Math.min(riskQty, capQty, cashQty));
+    cappedBy = quantity === 0 ? null : cashQty < Math.min(riskQty, capQty) ? 'cash' : riskQty <= capQty ? 'risk' : 'max_position';
     positionValue = round2(quantity * entry);
     riskAmount = round2(quantity * riskPerShare);
     if (quantity === 0) {
-      notes.push('Risk budget too small for even one share at this stop distance — skip or widen the account risk setting.');
+      notes.push(
+        account.deployable_cash_bdt != null && account.deployable_cash_bdt < entry * 1.004
+          ? 'Deployable cash is below the price of one share - fund the book or skip.'
+          : 'Risk budget too small for even one share at this stop distance — skip or widen the account risk setting.',
+      );
     }
   } else if (!account) {
     notes.push('No account configured — quantities omitted. Set account equity to get position sizes.');

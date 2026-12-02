@@ -1,7 +1,7 @@
 import { desc, eq, gte } from 'drizzle-orm';
 import type { Db } from './client.js';
 import { newsItems, tickers } from './schema.js';
-import { getDefaultAccount, getPortfolioPositions, listWatchlist } from './repos.js';
+import { getAllPortfolioPositions, getDefaultAccount, listWatchlist } from './repos.js';
 
 export type NewsImportance = 'holding' | 'watchlist' | 'disclosure' | 'market';
 
@@ -94,7 +94,7 @@ export async function listImportantNews(db: Db, limit = 12, days = 14): Promise<
   const account = await getDefaultAccount(db);
   const portfolioSymbols = new Set<string>();
   if (account) {
-    const positions = await getPortfolioPositions(db, account.id);
+    const positions = await getAllPortfolioPositions(db);
     for (const p of positions) portfolioSymbols.add(p.symbol);
   }
 

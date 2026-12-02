@@ -38,7 +38,7 @@ export class ChecklistGenerator {
         </div>
 
         <footer>
-            <p class="disclaimer">Educational analysis only. Not financial advice.</p>
+            <p class="disclaimer">Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.</p>
             <p class="timestamp">Generated: ${ChecklistGenerator.formatTimestamp()}</p>
         </footer>
     </div>
@@ -89,7 +89,7 @@ export class ChecklistGenerator {
         </div>
 
         <footer>
-            <p class="disclaimer">Educational analysis only. Not financial advice.</p>
+            <p class="disclaimer">Personal agent analysis for your own accounts. End-of-day data - confirm live quotes before ordering.</p>
             <p class="timestamp">Generated: ${ChecklistGenerator.formatTimestamp()}</p>
         </footer>
     </div>
