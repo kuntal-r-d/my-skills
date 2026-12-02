@@ -11,6 +11,7 @@ const SKILL_HANDLERS: Record<string, SkillHandler> = {
   'can-slim': (data) => skills['can-slim'].screen(data),
   'darvas-box': (data) => skills['darvas-box'].screen(data),
   'livermore-pivot': (data) => skills['livermore-pivot'].screen(data),
+  'failure-test-reversal': (data) => skills['failure-test-reversal'].screen(data),
   'stage-analysis': (data) => skills['stage-analysis'].screen(data),
   'dow-theory': (data) => skills['dow-theory'].screen(data),
   launchpad: (data) => skills.launchpad.screen(data),

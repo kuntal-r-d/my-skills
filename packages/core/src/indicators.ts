@@ -128,11 +128,12 @@ export function trueRange(
   const n = closes.length;
   const out: NullableNum[] = new Array(n).fill(null);
   for (let i = 1; i < n; i++) {
-    out[i] = Math.max(
-      highs[i]! - lows[i]!,
-      Math.abs(highs[i]! - closes[i - 1]!),
-      Math.abs(lows[i]! - closes[i - 1]!),
-    );
+    // No-trade / suspended bars can arrive as open=high=low=0 with only a close.
+    // Treat a missing high/low as the close so they don't inflate the range.
+    const c = closes[i]!;
+    const h = highs[i]! > 0 ? highs[i]! : c;
+    const l = lows[i]! > 0 ? lows[i]! : c;
+    out[i] = Math.max(h - l, Math.abs(h - closes[i - 1]!), Math.abs(l - closes[i - 1]!));
   }
   return out;
 }

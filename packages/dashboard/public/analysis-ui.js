@@ -641,9 +641,10 @@ window.AnalysisUI = (function () {
     can_slim: 'CAN SLIM',
     darvas_box: 'Darvas Box',
     livermore_pivot: 'Livermore Pivot',
+    failure_test_reversal: 'Failure Test Reversal',
   };
 
-  const MOMENTUM_STRATEGY_KEYS = ['minervini_sepa', 'can_slim', 'darvas_box', 'livermore_pivot'];
+  const MOMENTUM_STRATEGY_KEYS = ['minervini_sepa', 'can_slim', 'darvas_box', 'livermore_pivot', 'failure_test_reversal'];
 
   const MOMENTUM_CATEGORY_COPY = {
     trend_template: {
@@ -736,6 +737,24 @@ window.AnalysisUI = (function () {
       desc_en: 'Is volume confirming the pivot move?',
       desc_bn: 'পিভট ছুটিতে ভলিউম সমর্থন করছে কিনা।',
     },
+    level: {
+      en: 'The level',
+      bn: 'লেভেল',
+      desc_en: 'Is there a proven support/resistance level to trade against?',
+      desc_bn: 'ট্রেড করার মতো প্রমাণিত সাপোর্ট/রেজিস্ট্যান্স লেভেল আছে কিনা।',
+    },
+    trigger: {
+      en: 'The trigger',
+      bn: 'ট্রিগার',
+      desc_en: 'Did price falsely break the level and close back inside (failure test)?',
+      desc_bn: 'দাম লেভেল ভেঙে আবার ভিতরে ক্লোজ করেছে কিনা (ফেইলিয়র টেস্ট)।',
+    },
+    confirmation: {
+      en: 'The confirmation',
+      bn: 'নিশ্চিতকরণ',
+      desc_en: 'Does RSI divergence agree with the reversal direction?',
+      desc_bn: 'RSI ডাইভারজেন্স রিভার্সালের দিকের সাথে মিলছে কিনা।',
+    },
   };
 
   const MOMENTUM_STRATEGY_INTRO = {
@@ -754,6 +773,10 @@ window.AnalysisUI = (function () {
     livermore_pivot: {
       en: 'Jesse Livermore traded pivot breaks with volume, added only on strength, and never averaged down into losers.',
       bn: 'জেসি লিভারমোর পিভট ভেঙে ভলিউমে ট্রেড করতেন, শক্তিতে যোগ করতেন, হারানো পজিশনে আর কেনতেন না।',
+    },
+    failure_test_reversal: {
+      en: 'Four-pillar reversal system: a proven support/resistance level, a failure test (false breakout closing back inside), RSI divergence as confirmation, and a fixed plan — stop beyond the wick, first target at 2R, second at the opposite level.',
+      bn: 'চার স্তম্ভের রিভার্সাল পদ্ধতি: প্রমাণিত সাপোর্ট/রেজিস্ট্যান্স লেভেল, ফেইলিয়র টেস্ট (মিথ্যা ব্রেকআউট), RSI ডাইভারজেন্স নিশ্চিতকরণ, এবং নির্দিষ্ট পরিকল্পনা — উইকের ওপারে স্টপ, ২R-এ প্রথম টার্গেট, বিপরীত লেভেলে দ্বিতীয়।',
     },
   };
 
@@ -790,6 +813,7 @@ window.AnalysisUI = (function () {
           can_slim: { criteria_met: 0, total: 0, fraction: 0 },
           darvas_box: { criteria_met: 0, total: 0, fraction: 0 },
           livermore_pivot: { criteria_met: 0, total: 0, fraction: 0 },
+          failure_test_reversal: { criteria_met: 0, total: 0, fraction: 0 },
         },
       },
       strategies: { minervini_sepa: ms },
@@ -817,6 +841,20 @@ window.AnalysisUI = (function () {
         ['Pivot', km.pivot],
         ['Trail stop', km.trail_stop],
         ['Add levels', adds],
+      ].filter(([, v]) => v != null);
+      if (!items.length) return '';
+      return `<div class="formula-row">${items.map(([l, v]) => `<span class="formula-chip">${esc(l)}: ${esc(String(v))}</span>`).join('')}</div>`;
+    }
+    if (strategyKey === 'failure_test_reversal') {
+      const plan = km.trade_plan ?? {};
+      const items = [
+        ['Signal', km.signal],
+        ['Level', km.level?.price],
+        ['Entry', plan.entry],
+        ['Stop loss', plan.stop_loss],
+        ['Target 1 (2R)', plan.take_profit_1],
+        ['Target 2 (level)', plan.take_profit_2],
+        ['RSI', km.rsi],
       ].filter(([, v]) => v != null);
       if (!items.length) return '';
       return `<div class="formula-row">${items.map(([l, v]) => `<span class="formula-chip">${esc(l)}: ${esc(String(v))}</span>`).join('')}</div>`;
@@ -1661,12 +1699,17 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
   function renderWatchlistTable(items) {
     if (!items?.length) return '<p class="muted">No symbols yet — add one above.</p>';
     const purpose = items[0]?.purpose ?? 'investment';
-    const headers = ['Symbol', '1M %', 'Last', 'Sector', 'Inv', 'Mom', 'Risk', ''];
+    const headers = ['Symbol', 'Watch', '1M %', 'Last', 'Sector', 'Inv', 'Mom', 'Risk', ''];
+    const cadenceOpts = (cad) => ['', 'daily', 'weekly', 'monthly']
+      .map((v) => `<option value="${v}"${(cad ?? '') === v ? ' selected' : ''}>${v ? v[0].toUpperCase() + v.slice(1) : '—'}</option>`)
+      .join('');
     let html = `<div class="table-wrap"><table class="watchlist-table"><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr>`;
     for (const w of items) {
       const sym = `<div class="watch-symbol-cell"><span class="clickable" data-symbol="${esc(w.symbol)}"><strong>${esc(w.symbol)}</strong></span>${w.name ? `<div class="watch-name muted">${esc(w.name)}</div>` : ''}</div>`;
+      const cadenceCell = `<select class="watch-cadence" data-symbol="${esc(w.symbol)}" data-purpose="${esc(purpose)}" aria-label="Watch cadence">${cadenceOpts(w.cadence)}</select>`;
       const cells = [
         sym,
+        cadenceCell,
         roc1mCell(w.roc_1m_pct),
         w.last_close != null ? `৳${fmtNum(w.last_close)}` : '—',
         esc(w.sector ?? '—'),
@@ -1676,7 +1719,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
         `<div class="watchlist-row-actions"><button type="button" class="btn-sm watch-open" data-symbol="${esc(w.symbol)}">Analysis</button><button type="button" class="btn-sm rm-watch" data-symbol="${esc(w.symbol)}" data-purpose="${esc(purpose)}">Remove</button></div>`,
       ];
       html += `<tr>${cells.map((c, i) => {
-        const cls = i === 4 || i === 5 ? ' class="ticker-signal-col"' : i === 7 ? ' class="watchlist-actions-col"' : '';
+        const cls = i === 5 || i === 6 ? ' class="ticker-signal-col"' : i === 8 ? ' class="watchlist-actions-col"' : '';
         return `<td${cls}>${c}</td>`;
       }).join('')}</tr>`;
     }
@@ -1687,9 +1730,10 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
     if (!positions?.length) return '<p class="muted">No open positions.</p>';
 
     const sorted = [...positions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
+    const bookCost = sorted.reduce((s, p) => s + (p.cost_basis ?? 0), 0);
     const headers = compact
       ? ['Symbol', 'Qty', '1M %', 'Last', 'Sector', 'P&amp;L %', 'Inv', 'Mom', 'Risk']
-      : ['Ticker', 'Qty', 'Avg', '1M %', 'Last', 'Sector', 'P&amp;L', 'Inv', 'Mom', 'Risk', 'Buy history', ''];
+      : ['Ticker', 'Qty', 'Avg*', 'Total Cost', '% Alloc', 'Salable', '1M %', 'Last', 'Sector', 'P&amp;L', 'Inv', 'Mom', 'Risk', 'Fills', ''];
 
     let html = `<table><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr>`;
     for (const p of sorted) {
@@ -1697,11 +1741,14 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
       const pnlCell = compact
         ? (p.pnl_pct != null ? `<span class="${p.pnl_pct >= 0 ? 'pos' : 'neg'}">${fmtPct(p.pnl_pct)}</span>` : '—')
         : (p.pnl != null ? `৳${fmtNum(p.pnl, 0)} (${fmtPct(p.pnl_pct)})` : '—');
+      const cost = p.cost_basis ?? (p.qty != null && p.avg_cost != null ? p.qty * p.avg_cost : null);
+      const allocPct = cost != null && bookCost > 0 ? (cost / bookCost) * 100 : null;
+      const salableCell = p.salable_qty != null ? fmtNum(p.salable_qty, 0) : '—';
       const signals = portfolioSignalCells(p);
       const cells = compact
         ? [sym, fmtNum(p.qty, 0), roc1mCell(p.roc_1m_pct), fmtNum(p.last_close), esc(p.sector ?? '—'), pnlCell, signals.inv, signals.mom, signals.risk]
-        : [sym, fmtNum(p.qty, 0), fmtNum(p.avg_cost), roc1mCell(p.roc_1m_pct), fmtNum(p.last_close), esc(p.sector ?? '—'), pnlCell, signals.inv, signals.mom, signals.risk, portfolioFillButton(p, purpose), portfolioActionButtons(p, purpose, showActions)];
-      const signalCols = compact ? new Set([6, 7, 8]) : new Set([7, 8, 9]);
+        : [sym, fmtNum(p.qty, 0), fmtNum(p.avg_cost), cost != null ? `৳${fmtNum(cost, 0)}` : '—', allocPct != null ? fmtPct(allocPct) : '—', salableCell, roc1mCell(p.roc_1m_pct), fmtNum(p.last_close), esc(p.sector ?? '—'), pnlCell, signals.inv, signals.mom, signals.risk, portfolioFillButton(p, purpose), portfolioActionButtons(p, purpose, showActions)];
+      const signalCols = compact ? new Set([6, 7, 8]) : new Set([10, 11, 12]);
       html += `<tr>${cells.map((c, i) => {
         const cls = signalCols.has(i) ? ' class="ticker-signal-col"' : '';
         return `<td${cls}>${c}</td>`;
@@ -1719,6 +1766,49 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
         + `</td></tr></tfoot>`;
     }
     return html + '</table>';
+  }
+
+  function renderClosedTradesTable(trades, { realized } = {}) {
+    if (!trades?.length) {
+      return '<p class="muted">No closed trades yet. Populate via <code>scripts/import-portfolio.mjs</code> (see scripts/portfolio-template.json) or the <code>record_closed_trade</code> tool.</p>';
+    }
+    const headers = ['Trade', 'Script', 'Entry', 'Strategy', 'Qty', 'Buy', 'Avg Cost*', 'Total Cost', '% Alloc', 'Exit', 'Sale', 'Avg Sell*', 'Total Sell', 'Gain/Loss', 'P/L %', 'Days', 'Market Context', 'Comment', ''];
+    let html = `<table class="closed-trades-table"><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr>`;
+    for (const t of trades) {
+      const glCls = t.gain_loss != null ? (t.gain_loss >= 0 ? 'pos' : 'neg') : '';
+      const plCls = t.pl_pct != null ? (t.pl_pct >= 0 ? 'pos' : 'neg') : '';
+      const cells = [
+        t.trade_no ?? '—',
+        `<span class="clickable" data-symbol="${esc(t.ticker)}">${esc(t.ticker)}</span>`,
+        esc(t.entry_date ?? '—'),
+        esc(t.strategy ?? '—'),
+        fmtNum(t.quantity, 0),
+        fmtNum(t.buy_price),
+        fmtNum(t.avg_cost_with_commission),
+        `৳${fmtNum(t.total_cost_value, 0)}`,
+        t.pct_allocation != null ? fmtPct(t.pct_allocation) : '—',
+        esc(t.exit_date ?? '—'),
+        fmtNum(t.sale_price),
+        fmtNum(t.avg_sell_after_commission),
+        `৳${fmtNum(t.total_sell_value, 0)}`,
+        `<span class="${glCls}">৳${fmtNum(t.gain_loss, 0)}</span>`,
+        `<span class="${plCls}">${t.pl_pct != null ? fmtPct(t.pl_pct) : '—'}</span>`,
+        t.no_of_days ?? '—',
+        esc(t.market_context ?? '—'),
+        esc(t.comment ?? '—'),
+        t.id != null ? `<button type="button" class="closed-del" data-closed-id="${t.id}" title="Delete trade">✕</button>` : '',
+      ];
+      html += `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`;
+    }
+    if (realized && realized.count) {
+      const pnlCls = realized.realizedPnl >= 0 ? 'pos' : 'neg';
+      html += `<tfoot><tr class="portfolio-totals-row"><td colspan="${headers.length}">`
+        + `<span class="portfolio-total-item">${realized.count} trade(s)</span>`
+        + `<span class="portfolio-total-item">Win rate <strong>${realized.winRatePct != null ? fmtPct(realized.winRatePct) : '—'}</strong></span>`
+        + `<span class="portfolio-total-item ${pnlCls}">Realized <strong>৳${fmtNum(realized.realizedPnl, 0)}</strong>${realized.realizedPnlPct != null ? ` (${fmtPct(realized.realizedPnlPct)})` : ''}</span>`
+        + `</td></tr></tfoot>`;
+    }
+    return html + '</table><p class="muted closed-trades-note">* commission-adjusted. Total Cost, % Alloc, Total Sell, Gain/Loss, P/L %, and Days are computed automatically.</p>';
   }
 
   function renderPortfolioBrokerBar(metrics, account) {
@@ -1758,7 +1848,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
     return `<div class="portfolio-broker-bar">
       <div class="portfolio-broker-books">
         ${bookMetrics(inv, 'Investment', 'broker-metric-primary')}
-        ${bookMetrics(tr, 'Momentum trading', 'broker-metric-trading')}
+        ${bookMetrics(tr, 'Momentum', 'broker-metric-trading')}
       </div>
       <div class="portfolio-broker-account-metrics">
         <div class="broker-metric">
@@ -1786,7 +1876,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
 
   function renderPortfolioSummary(portfolio) {
     const purpose = portfolio?.purpose ?? 'investment';
-    const bookLabel = purpose === 'trading' ? 'Momentum trading' : 'Investment';
+    const bookLabel = purpose === 'trading' ? 'Momentum' : 'Investment';
     if (!portfolio?.positions?.length) {
       return `<span class="muted">${purpose === 'trading' ? 'No trading positions — add fills below or move from investment.' : 'No investment positions.'}</span>`;
     }
@@ -1857,7 +1947,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
     if (!showActions) return '';
     const sym = esc(p.ticker);
     const moveTo = purpose === 'investment' ? 'trading' : 'investment';
-    const moveLabel = purpose === 'investment' ? '→ Trading' : '→ Investment';
+    const moveLabel = purpose === 'investment' ? '→ Momentum' : '→ Investment';
     return `<div class="portfolio-actions">`
       + `<button type="button" class="btn-sm move-pos" data-symbol="${sym}" data-from="${esc(purpose)}" data-to="${esc(moveTo)}" data-qty="${p.qty ?? 0}" title="Move shares to ${esc(moveTo)}">${moveLabel}</button>`
       + `<button type="button" class="btn-sm del-pos" data-symbol="${sym}" data-purpose="${esc(purpose)}" title="Remove">×</button>`
@@ -1933,7 +2023,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
     const sorted = [...positions].sort((a, b) => (b.market_value ?? 0) - (a.market_value ?? 0));
     const headers = compact
       ? ['Symbol', 'Qty', 'Last', 'P&amp;L %', 'Buy zone', 'Stop-loss', 'Target', 'Position size']
-      : ['Ticker', 'Qty', 'Avg', 'Last', 'Sector', 'P&amp;L', 'Buy zone', 'Stop-loss', 'Target', 'Position size', 'Buy history', 'Mom', 'Risk', ''];
+      : ['Ticker', 'Qty', 'Avg', 'Last', 'Sector', 'P&amp;L', 'Buy zone', 'Stop-loss', 'Target', 'Position size', 'Fills', 'Mom', 'Risk', ''];
     if (showActions && !headers.includes('')) headers.push('');
 
     let html = `<table class="momentum-portfolio-table"><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr>`;
@@ -4340,6 +4430,7 @@ Educational analysis only. Not financial advice.`;
     renderAnalysisDataBar,
     renderHome,
     renderPortfolioTable,
+    renderClosedTradesTable,
     renderPortfolioBrokerBar,
     renderPortfolioFillsModal,
     renderPortfolioSummary,

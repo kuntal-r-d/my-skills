@@ -2,6 +2,7 @@ import * as ind from '@stock-buddy/core';
 import { slopeRising } from '../momentum-shared/grading.js';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
 import { detectVcp } from '../momentum-shared/vcp.js';
+import { buildSizedPlan, readAccount } from '../momentum-shared/trade-plan.js';
 
 const CATEGORY_WEIGHTS = {
   trend_template: 0.35,
@@ -130,7 +131,44 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
     flags,
     totalCriteria: 15,
     extraKeyMetrics: {
+      trade_plan: buildSepaPlan(h, px, atrV, vcpTightening === true, data),
       formulas: { atr: atrV, ma50: m50, ma200: m200, rel_volume: v.length ? v[v.length - 1]! / (ind.lastValid(ind.sma(v, 20)) ?? 1) : null },
     },
+  });
+}
+
+function buildSepaPlan(
+  highs: number[],
+  px: number,
+  atrV: number,
+  vcpForming: boolean,
+  data: Record<string, unknown>,
+) {
+  // Pivot buy point: high of the recent consolidation (last 20 bars excluding today).
+  const window = highs.slice(-21, -1);
+  if (window.length < 10) return null;
+  const pivot = Math.max(...window);
+  const actionable = px >= pivot && px <= pivot * 1.05;
+  const forming = vcpForming && px >= pivot * 0.9 && px < pivot;
+  if (!actionable && !forming) return null;
+
+  const entry = actionable ? px : pivot * 1.002;
+  // Minervini: never risk more than 8%; tighter of 8% and 2.5x ATR.
+  const stop = Math.max(entry * 0.92, entry - 2.5 * atrV);
+  const risk = entry - stop;
+  if (risk <= 0) return null;
+
+  return buildSizedPlan({
+    strategy: 'minervini-sepa',
+    direction: 'buy',
+    status: actionable ? 'actionable' : 'watch',
+    entry,
+    stopLoss: stop,
+    takeProfit1: entry + 2 * risk,
+    takeProfit2: entry + 3 * risk,
+    account: readAccount(data),
+    notes: actionable
+      ? ['Price through the VCP pivot within the 5% buy zone. Sell into strength at 2-3R or trail under the 50-day MA.']
+      : ['VCP forming under the pivot — buy only on the breakout through it, within 5% of the pivot.'],
   });
 }

@@ -34,6 +34,7 @@ export async function enrichMomentumTrading(
       'can_slim',
       'darvas_box',
       'livermore_pivot',
+      'failure_test_reversal',
       'stage_analysis',
       'dow_theory',
       'launchpad',

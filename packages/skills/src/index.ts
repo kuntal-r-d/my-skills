@@ -10,6 +10,7 @@ export { screen as minerviniSepaScreen } from './minervini-sepa/screen.js';
 export { screen as canSlimScreen } from './can-slim/screen.js';
 export { screen as darvasBoxScreen } from './darvas-box/screen.js';
 export { screen as livermorePivotScreen } from './livermore-pivot/screen.js';
+export { screen as failureTestReversalScreen } from './failure-test-reversal/screen.js';
 export { screen as stageAnalysisScreen } from './stage-analysis/screen.js';
 export { screen as dowTheoryScreen } from './dow-theory/screen.js';
 export { screen as launchpadScreen } from './launchpad/screen.js';
@@ -35,6 +36,7 @@ import { screen as minerviniSepaScreenFn } from './minervini-sepa/screen.js';
 import { screen as canSlimScreenFn } from './can-slim/screen.js';
 import { screen as darvasBoxScreenFn } from './darvas-box/screen.js';
 import { screen as livermorePivotScreenFn } from './livermore-pivot/screen.js';
+import { screen as failureTestReversalScreenFn } from './failure-test-reversal/screen.js';
 import { screen as stageAnalysisScreenFn } from './stage-analysis/screen.js';
 import { screen as dowTheoryScreenFn } from './dow-theory/screen.js';
 import { screen as launchpadScreenFn } from './launchpad/screen.js';
@@ -62,6 +64,7 @@ export const skills = {
   'can-slim': { screen: canSlimScreenFn },
   'darvas-box': { screen: darvasBoxScreenFn },
   'livermore-pivot': { screen: livermorePivotScreenFn },
+  'failure-test-reversal': { screen: failureTestReversalScreenFn },
   'stage-analysis': { screen: stageAnalysisScreenFn },
   'dow-theory': { screen: dowTheoryScreenFn },
   launchpad: { screen: launchpadScreenFn },

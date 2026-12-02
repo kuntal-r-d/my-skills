@@ -109,3 +109,24 @@ export {
   TICKER_BN_LABELS,
   type TickerRef,
 } from './news/index.js';
+
+export {
+  DSE_SITE,
+  parseDseDisplayDate,
+  parseDseDayEndRows,
+  fetchDseDayEndOhlcv,
+  parseDseLiveNews,
+  fetchDseLiveNews,
+  fetchDseCompanyDisclosures,
+  decodeNextFlight,
+  extractDseCompanyData,
+  dseCompanyToFundamentals,
+  dseCompanyToShareholding,
+  dseCompanyUrl,
+  parseDseMarketSummary,
+  fetchDseMarketSummary,
+  type DseCompanyData,
+  type DseMarketSummaryRow,
+  type DseDayEndRow,
+  type DseLiveNewsRow,
+} from './dse-api.js';

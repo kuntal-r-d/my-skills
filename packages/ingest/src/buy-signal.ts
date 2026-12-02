@@ -27,11 +27,29 @@ export interface DailyBuySignal {
   pctVs10ma: number | null;
   /** One concise human-readable line. */
   rationale: string;
+  /** True when the last daily bar is older than the stale window (suspended / non-trading). */
+  stale?: boolean;
+  /** Date of the last daily bar the signal was computed from, when known. */
+  lastBarDate?: string | null;
 }
 
 interface OhlcvLike {
   close: number;
+  volume?: number | null;
+  date?: string;
+  tradeDate?: string;
+  trade_date?: string;
 }
+
+export interface DailyBuySignalOptions {
+  /** Reference day (YYYY-MM-DD) for the staleness check. Defaults to the payload as_of, else today. */
+  today?: string;
+  /** Calendar days without a bar after which the name is treated as suspended. Default 14. */
+  staleAfterDays?: number;
+}
+
+/** Default stale window: no bar for more than 14 calendar days = suspended / non-trading. */
+export const STALE_BAR_DAYS = 14;
 
 interface TradePlan {
   status?: string;
@@ -55,9 +73,32 @@ const MA10_EXTENSION = 1.08; // 8% above the 10-day MA counts as extended
 /** Reversal / bottom-fishing strategy — not a trend buy on its own in a downtrend. */
 const REVERSAL_STRATEGY = 'failure_test_reversal';
 
+/**
+ * A long plan is only usable when its levels make geometric sense: stop < entry < target.
+ * Sell-direction plans (e.g. a failure-test break above resistance, which on DSE means
+ * exit/avoid because short selling is not permitted) never qualify.
+ */
+export function isValidLongPlan(plan: TradePlan | null | undefined): plan is TradePlan {
+  if (!plan || plan.direction !== 'buy') return false;
+  const e = num(plan.entry);
+  const s = num(plan.stop_loss);
+  const t = num(plan.take_profit_1);
+  if (e === null || s === null || t === null) return false;
+  return s > 0 && s < e && e < t;
+}
+
 /** Strategies whose trade plan is a genuine long entry we can act on tomorrow. */
 function isActionableBuy(plan: TradePlan | null | undefined): plan is TradePlan {
-  return Boolean(plan && plan.status === 'actionable' && plan.direction === 'buy');
+  return Boolean(plan && plan.status === 'actionable' && isValidLongPlan(plan));
+}
+
+function barDate(bar: OhlcvLike | undefined): string | null {
+  const raw = bar?.date ?? bar?.tradeDate ?? bar?.trade_date;
+  return typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
+}
+
+function daysBetween(fromIso: string, toIso: string): number {
+  return Math.floor((Date.parse(toIso) - Date.parse(fromIso)) / 86_400_000);
 }
 
 /** Friendly label for a strategy key (minervini_sepa -> Minervini). */
@@ -109,6 +150,7 @@ function extractPriceAndMa10(ohlcv: OhlcvLike[] | undefined): { price: number | 
 export function computeDailyBuySignal(
   analysisPayload: Record<string, unknown>,
   ohlcv?: OhlcvLike[],
+  opts: DailyBuySignalOptions = {},
 ): DailyBuySignal {
   const momentumTrading = (analysisPayload.momentum_trading as Record<string, unknown>) ?? {};
   const strategies = (momentumTrading.strategies as Record<string, StrategyRecord>) ?? {};
@@ -122,6 +164,38 @@ export function computeDailyBuySignal(
   const asOf =
     (typeof analysisPayload.as_of === 'string' ? analysisPayload.as_of : null) ??
     (typeof momentumTrading.as_of === 'string' ? momentumTrading.as_of : null);
+
+  // --- Staleness: no *traded* bar for > staleAfterDays => suspended / non-trading ---
+  // The DSE day-end feed keeps listing suspended instruments with a flat reference close
+  // and zero volume, so the last bar date alone is not enough: use the last bar that
+  // actually traded (volume > 0; bars without a volume field count as traded).
+  const dated = Array.isArray(ohlcv) ? ohlcv.filter((b) => barDate(b) !== null) : [];
+  const lastBar = dated.length ? barDate(dated[dated.length - 1]) : null;
+  const tradedBar = [...dated].reverse().find((b) => typeof b.volume !== 'number' || b.volume > 0);
+  const lastTraded = tradedBar ? barDate(tradedBar) : null;
+  const refDay = (opts.today ?? asOf ?? new Date().toISOString()).slice(0, 10);
+  const staleAfter = opts.staleAfterDays ?? STALE_BAR_DAYS;
+  const staleFrom = lastTraded ?? (dated.length ? barDate(dated[0]) : null);
+  if (staleFrom && (lastTraded === null || daysBetween(staleFrom, refDay) > staleAfter)) {
+    const n = daysBetween(staleFrom, refDay);
+    return {
+      asOf: asOf ?? null,
+      verdict: 'AVOID',
+      confidence: 0,
+      entry: null,
+      stop: null,
+      target: null,
+      primaryStrategy: null,
+      actionableCount: 0,
+      rsi: null,
+      pctVs10ma: null,
+      rationale: lastTraded
+        ? `No trade since ${lastTraded} (${n} days) - suspended or non-trading; no signal`
+        : `No traded bar in the last ${dated.length} sessions - suspended or non-trading; no signal`,
+      stale: true,
+      lastBarDate: lastTraded,
+    };
+  }
 
   // --- Actionable buy strategies, ranked by strategy score --------------------
   const entries = Object.entries(strategies);
@@ -196,6 +270,7 @@ export function computeDailyBuySignal(
   let stop: number | null = null;
   let target: number | null = null;
   let levelIsWatch = false;
+  let levelStrategy: string | null = null;
 
   if (actionableCount > 0) {
     // Most conservative (lowest) actionable entry, with its own stop/target.
@@ -214,10 +289,13 @@ export function computeDailyBuySignal(
   } else {
     // Nothing actionable: surface the nearest strategy's trigger levels as a watch-trigger.
     levelIsWatch = true;
+    // Only long plans with valid geometry (stop < entry < target) can supply watch levels —
+    // a sell-direction plan's stop sits above its entry and would read as an inverted buy.
     const ranked = entries
-      .filter(([, strat]) => num(strat?.key_metrics?.trade_plan?.entry) !== null)
+      .filter(([, strat]) => isValidLongPlan(strat?.key_metrics?.trade_plan))
       .sort((a, b) => (num(b[1].score) ?? 0) - (num(a[1].score) ?? 0));
     const nearest = ranked[0]?.[1]?.key_metrics?.trade_plan;
+    levelStrategy = ranked[0]?.[0] ?? null;
     if (nearest) {
       entry = num(nearest.entry);
       stop = num(nearest.stop_loss);
@@ -259,7 +337,7 @@ export function computeDailyBuySignal(
     rationale = `${actionableCount}/${totalStrategies} actionable (${actionableNames.join(', ')}) - setup forming, lean-buy; ${rsiPhrase}`;
   } else if (verdict === 'WATCH') {
     rationale = levelIsWatch && entry !== null
-      ? `No actionable buys yet - watch trigger near ${entry} (${primaryStrategy ? strategyLabel(primaryStrategy) : 'top strategy'}); ${rsiPhrase}`
+      ? `No actionable buys yet - watch trigger near ${entry} (${levelStrategy ? strategyLabel(levelStrategy) : primaryStrategy ? strategyLabel(primaryStrategy) : 'top strategy'}); ${rsiPhrase}`
       : `No actionable buys yet - stand aside and watch; ${rsiPhrase}`;
   } else {
     // AVOID
@@ -280,5 +358,7 @@ export function computeDailyBuySignal(
     rsi,
     pctVs10ma: pctVs10ma !== null ? Math.round(pctVs10ma * 10) / 10 : null,
     rationale,
+    stale: false,
+    lastBarDate: lastTraded ?? lastBar,
   };
 }

@@ -1,17 +1,12 @@
 import * as cheerio from 'cheerio';
 import {
   fetchText,
-  formatDate,
   normalizeDate,
-  parseHistoricalCsv,
   type OhlcvRow,
   yahooChartToOhlcv,
 } from './utils.js';
 
-const DSE_ARCHIVE_BASES = [
-  'https://www.dsebd.org/',
-  'https://dsebd.org/',
-] as const;
+import { fetchDseDayEndOhlcv, dseCompanyUrl } from './dse-api.js';
 
 export interface FundamentalsPayload {
   price?: number;
@@ -65,34 +60,12 @@ export async function fetchYahooOhlcv(
   return [];
 }
 
-/** DSE day_end_archive.php with primary + alternate host fallbacks (bdshare-style). */
+/**
+ * DSE daily OHLCV (source id `dse`). The old dsebd.org day_end_archive.php is retired
+ * (HTTP 410), so this now reads the new www.dse.com.bd day-end JSON archive.
+ */
 export async function fetchDseArchiveOhlcv(ticker: string, days = 365): Promise<OhlcvRow[]> {
-  const symbol = ticker.toUpperCase();
-  const endDate = new Date();
-  const startDate = new Date(endDate.getTime() - days * 24 * 60 * 60 * 1000);
-  const params = new URLSearchParams({
-    startDate: formatDate(startDate),
-    endDate: formatDate(endDate),
-    inst: symbol,
-    archive: 'data',
-  });
-
-  for (let i = 0; i < DSE_ARCHIVE_BASES.length; i++) {
-    const base = DSE_ARCHIVE_BASES[i]!;
-    const url = `${base}day_end_archive.php?${params.toString()}`;
-    const responseText = await fetchText(url, undefined, { quiet: i > 0 });
-    if (!responseText) continue;
-
-    let historical = parseHistoricalCsv(responseText);
-    if (historical.length === 0) {
-      historical = parseDseArchiveHtml(responseText, symbol);
-    }
-    if (historical.length > 0) {
-      return historical;
-    }
-  }
-
-  return [];
+  return fetchDseDayEndOhlcv(ticker, days);
 }
 
 /** Parse DSE day_end_archive.php HTML table (archive=data returns HTML, not CSV). */
@@ -392,7 +365,8 @@ export function parseDseShareholdingHtml(html: string): ShareholdingRow[] {
 }
 
 export async function fetchDseCompanyHtml(ticker: string): Promise<string | null> {
-  return fetchText(`https://www.dsebd.org/displayCompany.php?name=${ticker}`);
+  // Old dsebd.org displayCompany.php is retired (HTTP 410); new site renders /company/CODE.
+  return fetchText(dseCompanyUrl(ticker));
 }
 
 export async function fetchStockAnalysisFundamentals(ticker: string): Promise<FundamentalsPayload> {

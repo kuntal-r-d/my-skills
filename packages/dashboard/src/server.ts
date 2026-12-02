@@ -16,15 +16,27 @@ import {
   getLatestMacro,
   listAnalysisSnapshots,
   listRecentAnalyses,
+  listTradeSetupRows,
+  createTrackedPlan,
+  listTrackedPlans,
+  updateTrackedPlan,
+  deleteTrackedPlan,
+  evaluateTrackedPlans,
+  trackedPlanStats,
   getNews,
   getOhlcv,
   getPortfolioPositions,
+  getClosedTrades,
+  getClosedTradesSummary,
+  recordClosedTrade,
+  deleteClosedTrade,
   getShareholding,
   getTickerBySymbol,
   listTickers,
   listWatchlist,
   addToWatchlist,
   removeFromWatchlist,
+  setWatchlistCadence,
   addPortfolioFill,
   getPortfolioLots,
   updatePortfolioLot,
@@ -33,11 +45,9 @@ import {
   copyPortfolioLots,
   splitPortfolioLot,
   movePortfolioLot,
-  upsertPosition,
   removePosition,
   movePortfolioPosition,
   portfolioLots,
-  portfolioPositions,
   getAnalyticsKpi,
   ensureTicker,
   roc1mPctFromOhlcv,
@@ -88,6 +98,17 @@ import {
   writeSkillToDisk,
   SKILL_TOOL_NAMES,
 } from '@stock-buddy/core';
+import {
+  applyBarStaleness,
+  sanitizeSetupPlan,
+  isDisplayableSetupPlan,
+  SETUP_STRATEGY_LABELS,
+  hasActionableBuyPlan,
+  isActionableSetup,
+  rankSetup,
+  resolveSetupBuySignal,
+  type SetupRow,
+} from './setups.js';
 
 loadEnv();
 
@@ -292,6 +313,7 @@ async function fetchPortfolio(db: ReturnType<typeof getDb>, purpose: PortfolioPu
         purpose: p.position.purpose,
         qty: p.position.qty,
         avg_cost: p.position.avgCost,
+        salable_qty: p.position.salableQty ?? null,
         sector: p.position.sector ?? 'Unknown',
         cost_basis: cost,
         stop_level: p.position.stopLevel ?? null,
@@ -313,15 +335,42 @@ async function fetchPortfolio(db: ReturnType<typeof getDb>, purpose: PortfolioPu
   const sectorMap = new Map<string, number>();
   for (const p of enriched) {
     const sec = p.sector ?? 'Unknown';
-    sectorMap.set(sec, (sectorMap.get(sec) ?? 0) + p.cost_basis);
+    // Allocation is by market value (what the position is worth now); cost basis is the
+    // fallback only when a ticker has no price yet.
+    sectorMap.set(sec, (sectorMap.get(sec) ?? 0) + (p.market_value ?? p.cost_basis));
   }
+  const totalAlloc = [...sectorMap.values()].reduce((s, v) => s + v, 0);
   const sector_allocation = [...sectorMap.entries()]
     .map(([sector, value]) => ({
       sector,
       value,
-      pct: totalCost > 0 ? (value / totalCost) * 100 : 0,
+      pct: totalAlloc > 0 ? (value / totalAlloc) * 100 : 0,
     }))
     .sort((a, b) => b.value - a.value);
+
+  const closedRows = await getClosedTrades(db, account.id, { purpose });
+  const closed_trades = closedRows.map((t) => ({
+    id: t.id,
+    trade_no: t.tradeNo,
+    ticker: t.symbol,
+    entry_date: t.entryDate,
+    strategy: t.strategy,
+    quantity: t.entryQty,
+    buy_price: t.buyPrice,
+    avg_cost_with_commission: t.avgCostWithCommission,
+    total_cost_value: t.totalCostValue,
+    pct_allocation: t.allocationPct,
+    exit_date: t.exitDate,
+    exit_qty: t.exitQty,
+    sale_price: t.salePrice,
+    avg_sell_after_commission: t.avgSellAfterCommission,
+    total_sell_value: t.totalSellValue,
+    gain_loss: t.gainLoss,
+    pl_pct: t.plPct,
+    no_of_days: t.holdingDays,
+    market_context: t.marketContext,
+    comment: t.comment,
+  }));
 
   return {
     purpose,
@@ -330,6 +379,8 @@ async function fetchPortfolio(db: ReturnType<typeof getDb>, purpose: PortfolioPu
     total_cost_basis: totalCost,
     sector_allocation,
     book_metrics: computeBookMetrics(enriched),
+    closed_trades,
+    realized: await getClosedTradesSummary(db, account.id, purpose),
   };
 }
 
@@ -567,6 +618,133 @@ app.get('/api/analysis/recent', asyncHandler(async (req, res) => {
   res.json({ analyses: rows });
 }));
 
+app.get('/api/setups', asyncHandler(async (req, res) => {
+  const staleDays = req.query.stale_days ? Number(req.query.stale_days) : 7;
+  const rows = await withDb((db) => listTradeSetupRows(db));
+  const cutoff = Date.now() - staleDays * 24 * 3600 * 1000;
+
+  const setups: (SetupRow & Record<string, unknown>)[] = [];
+  for (const row of rows) {
+    if (!row.strategiesJson) continue;
+    let strategies: Record<string, Record<string, unknown>>;
+    try {
+      strategies = JSON.parse(row.strategiesJson);
+    } catch {
+      continue;
+    }
+    const createdMs = row.createdAt instanceof Date ? row.createdAt.getTime() : Number(row.createdAt);
+    const snapshotStale = Number.isFinite(createdMs) ? createdMs < cutoff : true;
+    // A name with no bar for > 14 days is suspended / non-trading: stale, and never a buy.
+    const { signal: buySignal, barStale } = applyBarStaleness(
+      resolveSetupBuySignal(row),
+      row.lastTradeDate as string | null | undefined,
+    );
+    const stale = snapshotStale || barStale;
+
+    for (const [key, strat] of Object.entries(strategies)) {
+      const km = strat?.key_metrics as Record<string, unknown> | undefined;
+      const rawPlan = km?.trade_plan as Record<string, unknown> | null | undefined;
+      if (!rawPlan || typeof rawPlan !== 'object') continue;
+      const plan = sanitizeSetupPlan(rawPlan);
+      if (!isDisplayableSetupPlan(plan)) continue;
+      setups.push({
+        symbol: row.symbol,
+        strategy: key,
+        strategy_label: SETUP_STRATEGY_LABELS[key] ?? key,
+        score: (strat.score as number | null) ?? null,
+        rating: strat.rating ?? null,
+        as_of: row.asOf,
+        analyzed_at: row.createdAt,
+        stale,
+        last_close: row.lastClose,
+        last_trade_date: row.lastTradeDate,
+        plan,
+        // Ticker-level consolidated verdict - the headline status, shared by every row of
+        // this symbol and identical to the ticker detail page's daily momentum verdict.
+        buy_signal: buySignal,
+      });
+    }
+  }
+
+  setups.sort((a, b) => rankSetup(b) - rankSetup(a));
+
+  res.json({
+    setups,
+    counts: {
+      total: setups.length,
+      // Consolidated BUY verdicts - what the "consolidated BUY verdict only" filter keeps.
+      actionable_buys: setups.filter(isActionableSetup).length,
+      // Per-strategy actionable buy plans, regardless of the ticker-level verdict. A large
+      // gap against actionable_buys means most plans are single-strategy setups the
+      // consolidated verdict downgrades (a lone reversal attempt, or an extended name).
+      strategy_actionable_plans: setups.filter(hasActionableBuyPlan).length,
+    },
+    stale_days: staleDays,
+    disclaimer: 'Signals are computed from end-of-day DSE data. Verify live prices before placing any order.',
+  });
+}));
+
+app.post('/api/journal/track', asyncHandler(async (req, res) => {
+  const { symbol, strategy, plan, as_of: asOf, notes, emotional_state: emotionalState } = req.body ?? {};
+  if (!symbol || !strategy || !plan || plan.entry == null || plan.stop_loss == null || plan.take_profit_1 == null) {
+    res.status(400).json({ error: 'symbol, strategy and a plan with entry/stop_loss/take_profit_1 are required' });
+    return;
+  }
+  const row = await withDb(async (db) => {
+    const ticker = await getTickerBySymbol(db, String(symbol).toUpperCase());
+    if (!ticker) return null;
+    return createTrackedPlan(db, {
+      tickerId: ticker.id,
+      strategy: String(strategy),
+      direction: String(plan.direction ?? 'buy'),
+      entryType: String(plan.entry_type ?? 'stop'),
+      planStatus: String(plan.status ?? 'actionable'),
+      signalDate: String(asOf ?? new Date().toISOString().slice(0, 10)),
+      entry: Number(plan.entry),
+      stopLoss: Number(plan.stop_loss),
+      takeProfit1: Number(plan.take_profit_1),
+      takeProfit2: plan.take_profit_2 != null ? Number(plan.take_profit_2) : null,
+      quantity: plan.quantity != null ? Number(plan.quantity) : null,
+      riskPerShare: plan.risk_per_share != null ? Number(plan.risk_per_share) : null,
+      riskAmount: plan.risk_amount != null ? Number(plan.risk_amount) : null,
+      notes: notes != null ? String(notes) : null,
+      emotionalState: emotionalState != null ? String(emotionalState) : null,
+    });
+  });
+  if (!row) {
+    res.status(404).json({ error: `Unknown ticker: ${symbol}` });
+    return;
+  }
+  res.json({ tracked: row });
+}));
+
+app.get('/api/journal', asyncHandler(async (_req, res) => {
+  const [plans, stats] = await withDb(async (db) => {
+    await evaluateTrackedPlans(db);
+    return Promise.all([listTrackedPlans(db), trackedPlanStats(db)]);
+  });
+  res.json({ plans, stats });
+}));
+
+app.patch('/api/journal/:id', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  const allowed: Record<string, unknown> = {};
+  for (const key of ['notes', 'emotionalState', 'status'] as const) {
+    if (req.body?.[key] !== undefined) allowed[key] = req.body[key];
+  }
+  const row = await withDb((db) => updateTrackedPlan(db, id, allowed));
+  if (!row) {
+    res.status(404).json({ error: 'plan not found' });
+    return;
+  }
+  res.json({ plan: row });
+}));
+
+app.delete('/api/journal/:id', asyncHandler(async (req, res) => {
+  await withDb((db) => deleteTrackedPlan(db, Number(req.params.id)));
+  res.json({ ok: true });
+}));
+
 app.get('/api/tickers/:symbol/analysis', asyncHandler(async (req, res) => {
   const symbol = String(req.params.symbol).toUpperCase();
   const history = req.query.history === '1' || req.query.history === 'true';
@@ -796,6 +974,18 @@ app.delete('/api/watchlist/:symbol', asyncHandler(async (req, res) => {
     if (t) await removeFromWatchlist(db, t.id, purpose);
   });
   res.json({ ok: true });
+}));
+
+app.patch('/api/watchlist/:symbol/cadence', asyncHandler(async (req, res) => {
+  const symbol = String(req.params.symbol).toUpperCase();
+  const purpose = (req.body?.purpose === 'trading' ? 'trading' : 'investment') as 'investment' | 'trading';
+  const raw = req.body?.cadence;
+  const cadence = (['daily', 'weekly', 'monthly'].includes(raw) ? raw : null) as 'daily' | 'weekly' | 'monthly' | null;
+  await withDb(async (db) => {
+    const t = await getTickerBySymbol(db, symbol);
+    if (t) await setWatchlistCadence(db, t.id, purpose, cadence);
+  });
+  res.json({ ok: true, symbol, purpose, cadence });
 }));
 
 app.get('/api/briefing', asyncHandler(async (_req, res) => {
@@ -1263,6 +1453,58 @@ app.get('/api/portfolio', asyncHandler(async (req, res) => {
     };
   });
   res.json(data);
+}));
+
+app.post('/api/portfolio/closed-trades', asyncHandler(async (req, res) => {
+  const b = req.body ?? {};
+  const ticker = String(b.ticker ?? '').toUpperCase();
+  const entryDate = b.entry_date ? String(b.entry_date).slice(0, 10) : '';
+  const exitDate = b.exit_date ? String(b.exit_date).slice(0, 10) : '';
+  const quantity = Number(b.quantity);
+  const buyPrice = Number(b.buy_price);
+  const avgCostWithCommission = b.avg_cost_with_commission != null && b.avg_cost_with_commission !== ''
+    ? Number(b.avg_cost_with_commission) : buyPrice;
+  const salePrice = Number(b.sale_price);
+  const avgSellAfterCommission = b.avg_sell_after_commission != null && b.avg_sell_after_commission !== ''
+    ? Number(b.avg_sell_after_commission) : salePrice;
+  if (!ticker || !entryDate || !exitDate
+    || [quantity, buyPrice, avgCostWithCommission, salePrice, avgSellAfterCommission].some(Number.isNaN)) {
+    res.status(400).json({ error: 'ticker, entry_date, exit_date, quantity, buy_price, and sale_price are required' });
+    return;
+  }
+  const purpose = (b.purpose === 'trading' ? 'trading' : 'investment') as PortfolioPurpose;
+  const result = await withDb(async (db) => {
+    const account = await getDefaultAccount(db);
+    if (!account) throw new Error('No portfolio account');
+    const t = await ensureTicker(db, ticker);
+    const row = await recordClosedTrade(db, account.id, t.id, {
+      purpose,
+      tradeNo: b.trade_no != null && b.trade_no !== '' ? Number(b.trade_no) : null,
+      strategy: b.strategy ? String(b.strategy) : null,
+      entryDate,
+      exitDate,
+      entryQty: quantity,
+      exitQty: b.exit_qty != null && b.exit_qty !== '' ? Number(b.exit_qty) : quantity,
+      buyPrice,
+      avgCostWithCommission,
+      salePrice,
+      avgSellAfterCommission,
+      marketContext: b.market_context ? String(b.market_context) : null,
+      comment: b.comment ? String(b.comment) : null,
+    });
+    return { id: row.id };
+  });
+  res.json({ ok: true, ...result, ticker, purpose });
+}));
+
+app.delete('/api/portfolio/closed-trades/:id', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (Number.isNaN(id)) {
+    res.status(400).json({ error: 'invalid id' });
+    return;
+  }
+  await withDb((db) => deleteClosedTrade(db, id));
+  res.json({ ok: true, removed: id });
 }));
 
 app.patch('/api/portfolio/account', asyncHandler(async (req, res) => {

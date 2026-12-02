@@ -16,6 +16,58 @@ export function num(x: unknown, defaultVal = 0.0): number {
   }
 }
 
+export interface PortfolioHeat {
+  /** Existing open risk as a fraction of equity (0.025 = 2.5%). */
+  heat: number;
+  /** Positions measured as qty x (last close - saved stop). */
+  withStop: number;
+  /** Positions with no saved stop, counted at the PROXY_POSITION_RISK default. */
+  proxied: number;
+  /** Suspended / non-trading positions with no saved stop - excluded (no stop can be honoured). */
+  excluded: string[];
+}
+
+/**
+ * Aggregate open risk of the existing book.
+ *  - Saved stop + last close: risk = max(0, (close - stop) x qty) / equity.
+ *  - No saved stop, ticker suspended/stale (`stale: true`): excluded. A stop cannot be
+ *    executed on a halted name, so it is not risk the heat gate can manage; it is
+ *    listed in `excluded` so the gate detail stays honest about it.
+ *  - Otherwise: the old flat PROXY_POSITION_RISK (1%) default.
+ * Uses `last_close` (falls back to `price`) for the mark.
+ */
+export function computePortfolioHeat(
+  positions: Record<string, unknown>[],
+  equity: number,
+): PortfolioHeat {
+  let heat = 0;
+  let withStop = 0;
+  let proxied = 0;
+  const excluded: string[] = [];
+  for (const p of positions) {
+    const qty = num(p.qty, 0);
+    const stop = num(p.stop_level, NaN);
+    const close = num(p.last_close ?? p.price, NaN);
+    if (Number.isFinite(stop) && stop > 0 && Number.isFinite(close) && close > 0 && qty > 0 && equity > 0) {
+      heat += Math.max(0, (close - stop) * qty) / equity;
+      withStop += 1;
+    } else if (p.stale === true || p.suspended === true) {
+      excluded.push(String(p.ticker ?? p.symbol ?? '?'));
+    } else {
+      heat += PROXY_POSITION_RISK;
+      proxied += 1;
+    }
+  }
+  return { heat, withStop, proxied, excluded };
+}
+
+function describeHeatBasis(h: PortfolioHeat): string {
+  const parts = [`${h.withStop} at saved stops`];
+  if (h.proxied) parts.push(`${h.proxied} without stop @1% proxy`);
+  if (h.excluded.length) parts.push(`excluded suspended without stop: ${h.excluded.join(', ')}`);
+  return parts.join('; ');
+}
+
 export function roundBdt(x: number | null): number | null {
   if (x == null) return null;
   return Math.round(x * 100) / 100;
@@ -170,20 +222,21 @@ export function evaluateGates(input: {
   }
 
   if (portfolio) {
-    const positions = (portfolio.positions as unknown[]) ?? [];
-    const nPositions = positions.length;
-    const existingHeat = nPositions * PROXY_POSITION_RISK;
+    const positions = (portfolio.positions as Record<string, unknown>[]) ?? [];
+    const heat = computePortfolioHeat(positions, capital);
+    const existingHeat = heat.heat;
     const thisHeat = capital ? actualRiskAmount / capital : 0;
     const totalHeat = existingHeat + thisHeat;
+    const basis = describeHeatBasis(heat);
     if (totalHeat <= HEAT_CAP) {
       gates.heat = {
         pass: true,
-        detail: `Portfolio heat ${Math.round(totalHeat * 1000) / 10}% <= 6% (${nPositions} existing @1% proxy + this trade).`,
+        detail: `Portfolio heat ${Math.round(totalHeat * 1000) / 10}% <= 6% (${basis} + this trade).`,
       };
     } else {
       gates.heat = {
         pass: false,
-        detail: `Portfolio heat ${Math.round(totalHeat * 1000) / 10}% > 6% — too much aggregate risk.`,
+        detail: `Portfolio heat ${Math.round(totalHeat * 1000) / 10}% > 6% — too much aggregate risk (${basis} + this trade).`,
       };
       if (rating !== 'rejected') rating = 'reduced';
       flags.push('portfolio_heat_breach');

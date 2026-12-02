@@ -6,13 +6,13 @@
   <key>Label</key>
   <string>com.stockbuddy.daily-ingest</string>
 
-  <!-- launchd starts no shell and gives a minimal PATH, so pin the toolchain:
-       absolute npm + an explicit PATH that includes Homebrew (node/npm/tsx). -->
+  <!-- launchd starts no shell and gives a minimal PATH. The wrapper pins
+       /opt/homebrew/bin, rotates the log (>5 MB, keeps .1), skips the 19:00
+       retry when a 15:15 run already succeeded, then runs `npm run ingest:daily`. -->
   <key>ProgramArguments</key>
   <array>
-    <string>/opt/homebrew/bin/npm</string>
-    <string>run</string>
-    <string>ingest:daily</string>
+    <string>/bin/bash</string>
+    <string>/Users/kuntal/.stock-buddy/daily-ingest.sh</string>
   </array>
 
   <key>WorkingDirectory</key>
@@ -24,13 +24,61 @@
     <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
 
+  <!-- DSE trades Sun–Thu, 10:00–14:30 Asia/Dhaka. Weekday: 0=Sun … 4=Thu.
+       15:15 = post-close ingest; 19:00 = retry (no-op if 15:15 succeeded). -->
   <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key>
-    <integer>16</integer>
-    <key>Minute</key>
-    <integer>0</integer>
-  </dict>
+  <array>
+    <dict>
+      <key>Weekday</key><integer>0</integer>
+      <key>Hour</key><integer>15</integer>
+      <key>Minute</key><integer>15</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>0</integer>
+      <key>Hour</key><integer>19</integer>
+      <key>Minute</key><integer>0</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>1</integer>
+      <key>Hour</key><integer>15</integer>
+      <key>Minute</key><integer>15</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>1</integer>
+      <key>Hour</key><integer>19</integer>
+      <key>Minute</key><integer>0</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>2</integer>
+      <key>Hour</key><integer>15</integer>
+      <key>Minute</key><integer>15</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>2</integer>
+      <key>Hour</key><integer>19</integer>
+      <key>Minute</key><integer>0</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>3</integer>
+      <key>Hour</key><integer>15</integer>
+      <key>Minute</key><integer>15</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>3</integer>
+      <key>Hour</key><integer>19</integer>
+      <key>Minute</key><integer>0</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>4</integer>
+      <key>Hour</key><integer>15</integer>
+      <key>Minute</key><integer>15</integer>
+    </dict>
+    <dict>
+      <key>Weekday</key><integer>4</integer>
+      <key>Hour</key><integer>19</integer>
+      <key>Minute</key><integer>0</integer>
+    </dict>
+  </array>
 
   <key>StandardOutPath</key>
   <string>/Users/kuntal/.stock-buddy/daily-ingest.log</string>

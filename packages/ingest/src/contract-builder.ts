@@ -1,5 +1,7 @@
 import type { Db } from '@stock-buddy/db';
 import {
+  getClosedTrades,
+  getClosedTradesSummary,
   getDefaultAccount,
   getFreshness,
   getLatestFundamentals,
@@ -11,6 +13,9 @@ import {
   getTickerBySymbol,
 } from '@stock-buddy/db';
 import { SkillInputSchema, buildClientResearchInstructions, enrichFundamentals, resampleOhlcvTimeframes } from '@stock-buddy/core';
+
+/** Holdings with no traded bar for longer than this are treated as suspended / non-trading. */
+export const POSITION_STALE_DAYS = 14;
 
 export interface ContractMeta {
   sources: string[];
@@ -181,14 +186,67 @@ export async function buildTickerContract(
     if (account) {
       const positions = await getPortfolioPositions(db, account.id);
       const totalValue = positions.reduce((s, p) => s + p.position.qty * p.position.avgCost, 0);
+      const closedTrades = await getClosedTrades(db, account.id, { limit: 200 });
+      const realized = await getClosedTradesSummary(db, account.id);
+      // Mark each holding at its latest close and flag suspended / non-trading names
+      // (no traded bar for > POSITION_STALE_DAYS) so the risk-manager heat gate can use
+      // real stops: risk = (close - stop) x qty.
+      const marks = new Map<number, { close: number | null; lastTraded: string | null; stale: boolean }>();
+      for (const p of positions) {
+        if (marks.has(p.position.tickerId)) continue;
+        const markStart = new Date(Date.parse(asOf) - 400 * 86_400_000).toISOString().slice(0, 10);
+        const bars = await getOhlcv(db, p.position.tickerId, { start: markStart });
+        const last = bars[bars.length - 1];
+        const traded = [...bars].reverse().find((b) => Number(b.volume) > 0);
+        const lastTraded = traded ? String(traded.tradeDate).slice(0, 10) : null;
+        const days = lastTraded ? Math.floor((Date.parse(asOf) - Date.parse(lastTraded)) / 86_400_000) : Infinity;
+        marks.set(p.position.tickerId, {
+          close: last ? Number(last.close) : null,
+          lastTraded,
+          stale: days > POSITION_STALE_DAYS,
+        });
+      }
       contract.portfolio = {
         total_value_bdt: totalValue || account.capitalBdt,
-        positions: positions.map((p) => ({
-          ticker: p.symbol,
-          qty: p.position.qty,
-          price: p.position.avgCost,
-          sector: p.position.sector ?? ticker.sector,
+        positions: positions.map((p) => {
+          const m = marks.get(p.position.tickerId);
+          return {
+            ticker: p.symbol,
+            qty: p.position.qty,
+            price: p.position.avgCost,
+            sector: p.position.sector ?? ticker.sector,
+            purpose: p.position.purpose,
+            salable_qty: p.position.salableQty ?? undefined,
+            stop_level: p.position.stopLevel ?? undefined,
+            target_level: p.position.targetLevel ?? undefined,
+            last_close: m?.close ?? undefined,
+            last_trade_date: m?.lastTraded ?? undefined,
+            stale: m?.stale ?? false,
+          };
+        }),
+        closed_trades: closedTrades.map((t) => ({
+          trade_no: t.tradeNo ?? undefined,
+          ticker: t.symbol,
+          purpose: t.purpose,
+          strategy: t.strategy ?? undefined,
+          entry_date: t.entryDate,
+          exit_date: t.exitDate,
+          quantity: t.entryQty,
+          exit_qty: t.exitQty,
+          buy_price: t.buyPrice,
+          avg_cost_with_commission: t.avgCostWithCommission,
+          total_cost_value: t.totalCostValue,
+          pct_allocation: t.allocationPct ?? undefined,
+          sale_price: t.salePrice,
+          avg_sell_after_commission: t.avgSellAfterCommission,
+          total_sell_value: t.totalSellValue,
+          gain_loss: t.gainLoss,
+          pl_pct: t.plPct ?? undefined,
+          no_of_days: t.holdingDays ?? undefined,
+          market_context: t.marketContext ?? undefined,
+          comment: t.comment ?? undefined,
         })),
+        realized,
       };
       contract.account = {
         capital_bdt: account.capitalBdt,

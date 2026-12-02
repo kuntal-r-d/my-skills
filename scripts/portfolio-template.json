@@ -1,0 +1,109 @@
+{
+  "_readme": {
+    "usage": "node scripts/import-portfolio.mjs scripts/portfolio-template.json",
+    "note": "Template showing every supported field. Copy this, fill in real values, and import. 'positions' = current open holdings (investment or trading book). 'closed_trades' = the round-trip trade journal (all Trade Summary columns).",
+    "position_fields": {
+      "ticker": "DSE symbol (required)",
+      "qty": "shares held (required)",
+      "avg_cost": "average cost per share, commission-adjusted (required)",
+      "salable_qty": "shares free to sell now (optional; previously dropped, now persisted)",
+      "sector": "optional",
+      "purpose": "'investment' (default) or 'trading' (momentum)",
+      "stop_level": "optional",
+      "target_level": "optional",
+      "trade_date": "optional YYYY-MM-DD",
+      "notes": "optional"
+    },
+    "closed_trade_fields": {
+      "trade_no": "grouping number; for a position scaled out over several sells, add one row per exit leg sharing the same trade_no",
+      "ticker": "DSE symbol (required)  [Script Name]",
+      "purpose": "'investment' (default) or 'trading' (momentum)",
+      "strategy": "e.g. Pullback / Breakout (blank for investment)",
+      "entry_date": "YYYY-MM-DD (required)  [Entry Date]",
+      "exit_date": "YYYY-MM-DD (required)  [Exit Date]",
+      "quantity": "shares in THIS leg (required)  [Quantity]",
+      "exit_qty": "shares sold in THIS leg (defaults to quantity)",
+      "buy_price": "raw buy price (required)  [Buy Price]",
+      "avg_cost_with_commission": "commission-adjusted cost (required)  [Avg. Cost Price with Commission]",
+      "sale_price": "raw sale price (required)  [Sale Price]",
+      "avg_sell_after_commission": "commission-adjusted sale (required)  [Avg. Sell Price after Commission]",
+      "market_context": "e.g. Above MA-10+20  [Market Context]",
+      "comment": "e.g. Closed  [Comment]",
+      "derived_on_read": "Total Cost Value, % of Allocation, Total Sell Value, Gain/Loss, P/L %, No of Days are computed automatically."
+    }
+  },
+  "account": {
+    "capital_bdt": 463813,
+    "risk_per_trade_pct": 1.0,
+    "label": "default"
+  },
+  "positions": [
+    {
+      "ticker": "SQURPHARMA",
+      "qty": 732,
+      "avg_cost": 214.05,
+      "salable_qty": 632,
+      "sector": "Pharma",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BRACBANK",
+      "qty": 300,
+      "avg_cost": 64.06,
+      "sector": "Bank",
+      "purpose": "trading",
+      "stop_level": 60.0,
+      "target_level": 75.0
+    }
+  ],
+  "closed_trades": [
+    {
+      "trade_no": 1,
+      "ticker": "CITYBANK",
+      "purpose": "trading",
+      "strategy": "Pullback",
+      "entry_date": "2025-07-10",
+      "exit_date": "2025-07-29",
+      "quantity": 100,
+      "exit_qty": 100,
+      "buy_price": 21.10,
+      "avg_cost_with_commission": 21.1528,
+      "sale_price": 25.50,
+      "avg_sell_after_commission": 25.4363,
+      "market_context": "Above MA-10+20",
+      "comment": "Closed"
+    },
+    {
+      "trade_no": 9,
+      "ticker": "BSC",
+      "purpose": "trading",
+      "strategy": "Breakout",
+      "entry_date": "2025-07-17",
+      "exit_date": "2025-08-06",
+      "quantity": 30,
+      "exit_qty": 30,
+      "buy_price": 94.85,
+      "avg_cost_with_commission": 95.0871,
+      "sale_price": 125.00,
+      "avg_sell_after_commission": 124.6875,
+      "market_context": "Above MA-10+20",
+      "comment": "Closed (leg 1 of 2)"
+    },
+    {
+      "trade_no": 9,
+      "ticker": "BSC",
+      "purpose": "trading",
+      "strategy": "Breakout",
+      "entry_date": "2025-07-17",
+      "exit_date": "2025-08-10",
+      "quantity": 41,
+      "exit_qty": 41,
+      "buy_price": 94.85,
+      "avg_cost_with_commission": 95.0871,
+      "sale_price": 120.00,
+      "avg_sell_after_commission": 119.7000,
+      "market_context": "Above MA-10+20",
+      "comment": "Closed (leg 2 of 2)"
+    }
+  ]
+}

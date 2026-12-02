@@ -153,6 +153,7 @@ export const portfolioPositions = sqliteTable(
     purpose: text('purpose').notNull().default('investment'),
     qty: real('qty').notNull(),
     avgCost: real('avg_cost').notNull(),
+    salableQty: real('salable_qty'),
     sector: text('sector'),
     stopLevel: real('stop_level'),
     targetLevel: real('target_level'),
@@ -180,6 +181,45 @@ export const portfolioLots = sqliteTable(
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
   },
   (table) => [index('portfolio_lots_lookup_idx').on(table.accountId, table.tickerId, table.purpose)],
+);
+
+/**
+ * Closed-trade journal: one row per exit leg, grouped by tradeNo so a single entry that is
+ * scaled out over several sells maps 1:1 to the user's "Trade Summary" spreadsheet rows.
+ * Raw inputs are stored; arithmetic columns (total cost/sell value, gain/loss, P/L %, holding
+ * days, % allocation) are derived on read. Covers both investment and momentum ('trading') books.
+ */
+export const closedTrades = sqliteTable(
+  'closed_trades',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: integer('account_id')
+      .notNull()
+      .references(() => portfolioAccounts.id, { onDelete: 'cascade' }),
+    tickerId: integer('ticker_id')
+      .notNull()
+      .references(() => tickers.id, { onDelete: 'cascade' }),
+    purpose: text('purpose').notNull().default('investment'),
+    tradeNo: integer('trade_no'),
+    strategy: text('strategy'),
+    entryDate: text('entry_date').notNull(),
+    exitDate: text('exit_date').notNull(),
+    entryQty: real('entry_qty').notNull(),
+    exitQty: real('exit_qty').notNull(),
+    buyPrice: real('buy_price').notNull(),
+    avgCostWithCommission: real('avg_cost_with_commission').notNull(),
+    salePrice: real('sale_price').notNull(),
+    avgSellAfterCommission: real('avg_sell_after_commission').notNull(),
+    marketContext: text('market_context'),
+    comment: text('comment'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index('closed_trades_account_ticker_idx').on(table.accountId, table.tickerId),
+    index('closed_trades_account_purpose_idx').on(table.accountId, table.purpose),
+    index('closed_trades_exit_date_idx').on(table.exitDate),
+    index('closed_trades_trade_no_idx').on(table.accountId, table.tradeNo),
+  ],
 );
 
 export const ingestRuns = sqliteTable('ingest_runs', {
@@ -215,6 +255,7 @@ export const watchlistTickers = sqliteTable(
       .notNull()
       .references(() => tickers.id, { onDelete: 'cascade' }),
     purpose: text('purpose').notNull().default('investment'),
+    cadence: text('cadence'),
     addedAt: integer('added_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
   },
   (table) => [uniqueIndex('watchlist_ticker_purpose_idx').on(table.tickerId, table.purpose)],
@@ -333,4 +374,47 @@ export const predictionOutcomes = sqliteTable(
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
   },
   (table) => [index('prediction_outcomes_ticker_date_idx').on(table.tickerId, table.signalDate)],
+);
+
+/**
+ * Paper-trading journal: strategy-emitted trade plans the operator chose to
+ * track. Outcomes are evaluated against subsequent OHLCV bars; rMultiple is
+ * the realized result in units of initial risk.
+ */
+export const trackedPlans = sqliteTable(
+  'tracked_plans',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    tickerId: integer('ticker_id')
+      .notNull()
+      .references(() => tickers.id, { onDelete: 'cascade' }),
+    strategy: text('strategy').notNull(),
+    direction: text('direction').notNull().default('buy'),
+    entryType: text('entry_type').notNull().default('stop'),
+    planStatus: text('plan_status').notNull().default('actionable'),
+    status: text('status').notNull().default('pending'),
+    paper: integer('paper', { mode: 'boolean' }).notNull().default(true),
+    signalDate: text('signal_date').notNull(),
+    entry: real('entry').notNull(),
+    stopLoss: real('stop_loss').notNull(),
+    takeProfit1: real('take_profit_1').notNull(),
+    takeProfit2: real('take_profit_2'),
+    quantity: integer('quantity'),
+    riskPerShare: real('risk_per_share'),
+    riskAmount: real('risk_amount'),
+    filledDate: text('filled_date'),
+    filledPrice: real('filled_price'),
+    closedDate: text('closed_date'),
+    closedPrice: real('closed_price'),
+    rMultiple: real('r_multiple'),
+    notes: text('notes'),
+    emotionalState: text('emotional_state'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index('tracked_plans_ticker_idx').on(table.tickerId, table.signalDate),
+    index('tracked_plans_status_idx').on(table.status),
+    index('tracked_plans_strategy_idx').on(table.strategy),
+  ],
 );

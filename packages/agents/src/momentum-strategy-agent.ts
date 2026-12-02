@@ -86,3 +86,13 @@ export class LivermorePivotAgent extends MomentumStrategyAgent {
     super('LivermorePivotAgent', ['livermore-pivot']);
   }
 }
+
+export class FailureTestReversalAgent extends MomentumStrategyAgent {
+  readonly strategyKey = 'failure_test_reversal';
+  readonly strategyLabel = 'Failure Test Reversal';
+  readonly skillName = 'failure-test-reversal';
+
+  constructor() {
+    super('FailureTestReversalAgent', ['failure-test-reversal']);
+  }
+}

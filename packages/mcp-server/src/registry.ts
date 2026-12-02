@@ -66,6 +66,13 @@ export const SKILLS: Record<string, SkillSpec> = {
       'Jesse Livermore pivot point, volume confirmation, and pyramiding levels.',
     reads: ['ohlcv', 'market_index', 'ticker', 'as_of'],
   },
+  failure_test_reversal: {
+    skill: 'failure-test-reversal',
+    description:
+      'Failure Test Reversal (four-pillar): support/resistance level, false-breakout trigger, '
+      + 'RSI-divergence confirmation, and a full trade plan (entry, stop-loss, 2R and level-based take-profits, sizing).',
+    reads: ['ohlcv', 'risk_pct_per_trade', 'ticker', 'as_of'],
+  },
   stage_analysis: {
     skill: 'stage-analysis',
     description:

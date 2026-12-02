@@ -1,0 +1,1 @@
+ALTER TABLE `tracked_plans` ADD `entry_type` text DEFAULT 'stop' NOT NULL;

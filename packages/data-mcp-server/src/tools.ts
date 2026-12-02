@@ -2,6 +2,8 @@ import type { Db } from '@stock-buddy/db';
 import {
   addToWatchlist,
   ensureTicker,
+  getClosedTrades,
+  getClosedTradesSummary,
   getDefaultAccount,
   getFreshness,
   getLatestFundamentals,
@@ -21,6 +23,7 @@ import {
   listTickers,
   removePosition,
   addPortfolioFill,
+  recordClosedTrade,
   setAccount,
   upsertPosition,
   upsertResearchMemo,
@@ -338,12 +341,95 @@ export async function handleDataTool(
             ticker: p.symbol,
             qty: p.position.qty,
             price: p.position.avgCost,
+            purpose: p.position.purpose,
+            salable_qty: p.position.salableQty,
             sector: p.position.sector,
             stop_level: p.position.stopLevel,
             target_level: p.position.targetLevel,
           })),
         },
       };
+    }
+
+    case 'get_closed_trades': {
+      const account = await getDefaultAccount(db);
+      if (!account) return { error: 'No portfolio account configured' };
+      const purpose = args.purpose === 'trading' ? 'trading' : args.purpose === 'investment' ? 'investment' : undefined;
+      let tickerId: number | undefined;
+      if (args.ticker) {
+        const t = await getTickerBySymbol(db, String(args.ticker).toUpperCase());
+        if (!t) return { error: `Unknown ticker: ${args.ticker}` };
+        tickerId = t.id;
+      }
+      const limit = args.limit != null ? Number(args.limit) : undefined;
+      const trades = await getClosedTrades(db, account.id, { purpose, tickerId, limit });
+      const summary = await getClosedTradesSummary(db, account.id, purpose);
+      return {
+        realized: summary,
+        closed_trades: trades.map((t) => ({
+          trade_no: t.tradeNo,
+          ticker: t.symbol,
+          purpose: t.purpose,
+          strategy: t.strategy,
+          entry_date: t.entryDate,
+          exit_date: t.exitDate,
+          quantity: t.entryQty,
+          exit_qty: t.exitQty,
+          buy_price: t.buyPrice,
+          avg_cost_with_commission: t.avgCostWithCommission,
+          total_cost_value: t.totalCostValue,
+          pct_allocation: t.allocationPct,
+          sale_price: t.salePrice,
+          avg_sell_after_commission: t.avgSellAfterCommission,
+          total_sell_value: t.totalSellValue,
+          gain_loss: t.gainLoss,
+          pl_pct: t.plPct,
+          no_of_days: t.holdingDays,
+          market_context: t.marketContext,
+          comment: t.comment,
+        })),
+      };
+    }
+
+    case 'record_closed_trade': {
+      const ticker = String(args.ticker ?? '').toUpperCase();
+      const entryDate = args.entry_date ? String(args.entry_date).slice(0, 10) : '';
+      const exitDate = args.exit_date ? String(args.exit_date).slice(0, 10) : '';
+      const entryQty = Number(args.quantity ?? args.entry_qty);
+      const exitQty = Number(args.exit_qty ?? args.quantity ?? args.entry_qty);
+      const buyPrice = Number(args.buy_price);
+      const avgCostWithCommission = Number(args.avg_cost_with_commission ?? args.buy_price);
+      const salePrice = Number(args.sale_price);
+      const avgSellAfterCommission = Number(args.avg_sell_after_commission ?? args.sale_price);
+      if (
+        !ticker || !entryDate || !exitDate ||
+        [entryQty, exitQty, buyPrice, avgCostWithCommission, salePrice, avgSellAfterCommission].some(Number.isNaN)
+      ) {
+        return {
+          error:
+            'ticker, entry_date, exit_date, quantity, buy_price, avg_cost_with_commission, sale_price, avg_sell_after_commission required',
+        };
+      }
+      const account = await getDefaultAccount(db);
+      if (!account) return { error: 'No portfolio account' };
+      const t = await ensureTicker(db, ticker, { sector: args.sector ? String(args.sector) : undefined });
+      const purpose = args.purpose === 'trading' ? 'trading' : 'investment';
+      const row = await recordClosedTrade(db, account.id, t.id, {
+        purpose,
+        tradeNo: args.trade_no != null ? Number(args.trade_no) : null,
+        strategy: args.strategy != null ? String(args.strategy) : null,
+        entryDate,
+        exitDate,
+        entryQty,
+        exitQty,
+        buyPrice,
+        avgCostWithCommission,
+        salePrice,
+        avgSellAfterCommission,
+        marketContext: args.market_context != null ? String(args.market_context) : null,
+        comment: args.comment != null ? String(args.comment) : null,
+      });
+      return { ok: true, id: row.id, ticker, purpose };
     }
 
     case 'upsert_position': {
@@ -821,6 +907,8 @@ export const DATA_TOOLS = [
   { name: 'get_data_status', description: 'Data freshness per entity.', inputSchema: { type: 'object', additionalProperties: true } },
   { name: 'list_tickers', description: 'List tickers in database.', inputSchema: { type: 'object', properties: {} } },
   { name: 'get_portfolio', description: 'Your portfolio holdings and account settings.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'get_closed_trades', description: 'Closed-trade journal (realized P&L, win rate) for investment + momentum books, with derived columns. Optional filters: purpose (investment|trading), ticker, limit.', inputSchema: { type: 'object', additionalProperties: true } },
+  { name: 'record_closed_trade', description: 'Record one closed-trade (exit) leg: ticker, entry_date, exit_date, quantity, buy_price, avg_cost_with_commission, sale_price, avg_sell_after_commission, and optional purpose, strategy, trade_no, market_context, comment.', inputSchema: { type: 'object', additionalProperties: true } },
   { name: 'upsert_position', description: 'Add or update a portfolio position (manual).', inputSchema: { type: 'object', additionalProperties: true } },
   { name: 'remove_position', description: 'Remove a portfolio position.', inputSchema: { type: 'object', additionalProperties: true } },
   { name: 'set_account', description: 'Update capital and risk settings.', inputSchema: { type: 'object', additionalProperties: true } },

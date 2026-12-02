@@ -11,6 +11,7 @@ import {
   type OhlcvRow,
 } from './utils.js';
 import { fetchYahooOhlcv, parseDseArchiveHtml, parseDseCompanyHtml, parseDseShareholdingHtml, fetchStockAnalysisOhlcv } from './sources.js';
+import { extractDseCompanyData, dseCompanyToFundamentals, dseCompanyToShareholding, dseCompanyUrl } from './dse-api.js';
 
 export interface LatestPrice {
   ticker: string;
@@ -231,6 +232,15 @@ export class DSEScraper {
   }
 
   parseCompanyInfo(html: string): Record<string, unknown> {
+    // New www.dse.com.bd /company/CODE page: structured company object in the RSC payload.
+    const company = extractDseCompanyData(html);
+    if (company) {
+      return {
+        ...dseCompanyToFundamentals(company),
+        shareholding: dseCompanyToShareholding(company),
+      };
+    }
+    // Legacy dsebd.org displayCompany.php HTML tables.
     const fundamentals = parseDseCompanyHtml(html);
     const shareholding = parseDseShareholdingHtml(html);
     return {
@@ -240,7 +250,7 @@ export class DSEScraper {
   }
 
   async fetchFundamentalsAndShareholding(ticker: string): Promise<Record<string, unknown>> {
-    const html = await fetchText(`${this.baseUrl}/displayCompany.php?name=${ticker}`);
+    const html = await fetchText(dseCompanyUrl(ticker));
     if (!html) return {};
     return this.parseCompanyInfo(html);
   }

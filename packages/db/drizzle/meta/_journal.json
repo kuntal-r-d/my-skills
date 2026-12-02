@@ -8,6 +8,34 @@
       "when": 1783867992291,
       "tag": "0000_init_sqlite",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1784364320675,
+      "tag": "0001_round_hellion",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1784384610414,
+      "tag": "0002_wise_zodiak",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1784480677649,
+      "tag": "0003_low_switch",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1784482857792,
+      "tag": "0004_rich_hellcat",
+      "breakpoints": true
     }
   ]
 }

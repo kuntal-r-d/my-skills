@@ -10,9 +10,10 @@ const fixture = JSON.parse(
 );
 
 describe('MCP registry', () => {
-  it('registers 19 skills', () => {
-    expect(Object.keys(SKILLS)).toHaveLength(23);
+  it('registers all skills', () => {
+    expect(Object.keys(SKILLS)).toHaveLength(24);
     expect(SKILLS).toHaveProperty('sector_macro_insights');
+    expect(SKILLS).toHaveProperty('failure_test_reversal');
   });
 });
 

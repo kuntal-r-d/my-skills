@@ -29,6 +29,7 @@
     "mcp:clean": "node scripts/stop-orphan-mcp.mjs",
     "verify:fundamentals": "tsx scripts/verify-fundamentals-sources.ts",
     "portfolio:import": "node scripts/import-portfolio.mjs",
+    "backtest": "node scripts/backtest.mjs",
     "dashboard": "npm run dev -w @stock-buddy/dashboard",
     "dashboard:build": "npm run build -w @stock-buddy/dashboard",
     "build:skills-cli": "node scripts/build-skills-cli.mjs",

@@ -1,0 +1,677 @@
+{
+  "note": "Old watchlist (168) captured before the 2026-07-18 replace. Restore with a manual import if needed.",
+  "watchlist": [
+    {
+      "ticker": "1JANATAMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "1STPRIMFMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AAMRANET",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AAMRATECH",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ABB1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ACI",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ACIFORMULA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ACMELAB",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ACMEPL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ACTIVEFINE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ADNTEL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ADVENT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AFCAGRO",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AGNISYSL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AIBL1STIMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AMANFEED",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "AMBEEPHA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "APEXFOOT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "APEXTANRY",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ARAMIT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ASIATICLAB",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BATASHOE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BATBC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BDCOM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BEACONPHAR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BERGERPBL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BEXIMCO",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BRACBANK",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BSC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BSCPLC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BSRMSTEEL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BXPHARMA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CAPITECGBF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CAPMBDBLMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CAPMIBBLMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CENTRALPHL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CITYBANK",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CONFIDCEM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "CRYSTALINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "DAFODILCOM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "DBH1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "DELTALIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "DHAKAINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EASTERNINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EASTLAND",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EBL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EBL1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EBLNRBMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EGEN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "EXIM1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "FARCHEM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "FAREASTLIF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "FBFIF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "FEDERALINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "FORTUNE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GENEXIL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GHCL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GLDNJMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GLOBALINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GP",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GQBALLPEN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GRAMEENS2",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GREENDELMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "GREENDELT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "HAKKANIPUL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "HAMI",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "HEIDELBCEM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IBNSINA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IBP",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICB3RDNRB",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICBAGRANI1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICBAMCL2ND",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICBEPMF1S1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICBSONALI1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ICICL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IDLC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IFIC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IFIC1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "IFILISLMF1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "INDEXAGRO",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "INTECH",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ISLAMIINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ISNLTD",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "JANATAINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "JHRML",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "JMISMDL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "JUTESPINN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "KARNAPHULI",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "KBPPWBIL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "KEYACOSMET",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "KOHINOOR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "KPPL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "LHB",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "LIBRAINFU",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "LRGLOBMF1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MAGURAPLEX",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MARICO",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MEGHNAINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MEGHNALIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MERCINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MIRACLEIND",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MONOSPOOL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "MTB",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NATLIFEINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NAVANAPHAR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NCCBLMF1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NFML",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NITOLINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NORTHERN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "NORTHRNINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "OLYMPIC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ORIONINFU",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ORIONPHARM",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PADMALIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PARAMOUNT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PEOPLESINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PF1STMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PHARMAID",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PHENIXINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PHPMF1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PIONEERINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "POPULAR1MF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "POPULARLIF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "POWERGRID",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PRAGATIINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PRIME1ICBA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PRIMEINSUR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PRIMELIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PROGRESLIF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PROVATIINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "PURABIGEN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RECKITTBEN",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RELIANCE1",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RELIANCINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RENATA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "REPUBLIC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "ROBI",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RUPALIINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "RUPALILIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SAIFPOWER",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SALVO",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SAMORITA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SANDHANINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SAPORTL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SAVAREFR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SEMLFBSLGF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SEMLIBBLSF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SEMLLECMF",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SILCOPHL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SILVAPHL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SINOBANGLA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SIPLC",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SKTRIMS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SONALIANSH",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SONALILIFE",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SONALIPAPR",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SONARBAINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SQUARETEXT",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SQURPHARMA",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "STANDARINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "SUNLIFEINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "TAKAFULINS",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "TECHNODRUG",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "TILIL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "UNILEVERCL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "UPGDCL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "WALTONHIL",
+      "purpose": "investment"
+    },
+    {
+      "ticker": "BBS",
+      "purpose": "trading"
+    }
+  ]
+}

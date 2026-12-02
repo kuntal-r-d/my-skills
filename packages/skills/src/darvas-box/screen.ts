@@ -1,6 +1,7 @@
 import * as ind from '@stock-buddy/core';
 import { detectDarvasBox } from '../momentum-shared/boxes.js';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
+import { buildSizedPlan, readAccount } from '../momentum-shared/trade-plan.js';
 
 const CATEGORY_WEIGHTS = {
   box: 0.35,
@@ -74,7 +75,38 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
       box_stop: box.box_stop,
       box_width_pct: box.box_width_pct,
       breakout: box.breakout,
+      trade_plan: buildDarvasPlan(box, px, data),
       formulas: { relative_volume: Math.round(relVol * 100) / 100 },
     },
+  });
+}
+
+function buildDarvasPlan(
+  box: NonNullable<ReturnType<typeof detectDarvasBox>>,
+  px: number,
+  data: Record<string, unknown>,
+) {
+  const boxHeight = box.box_high - box.box_low;
+  const actionable = box.breakout;
+  const forming = box.in_box || box.at_upper_box;
+  if (!actionable && !forming) return null;
+
+  const entry = actionable ? px : box.box_high * 1.002;
+  const stop = box.box_stop;
+  const risk = entry - stop;
+  if (risk <= 0) return null;
+
+  return buildSizedPlan({
+    strategy: 'darvas-box',
+    direction: 'buy',
+    status: actionable ? 'actionable' : 'watch',
+    entry,
+    stopLoss: stop,
+    takeProfit1: entry + 2 * risk,
+    takeProfit2: box.box_high + boxHeight,
+    account: readAccount(data),
+    notes: actionable
+      ? ['Breakout above box high on volume — enter at the close; stop at box floor.']
+      : ['Pending breakout: buy only on a close above the box high with volume > 1.5x average.'],
   });
 }

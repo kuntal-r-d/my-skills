@@ -5,6 +5,21 @@ All notable changes to the Stock Buddy Skills Suite will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-07-19
+
+### Added
+- **Failure Test Reversal** strategy (`failure-test-reversal` skill, `failure_test_reversal` MCP tool): four-pillar rule-based reversal system — support/resistance levels from clustered swing pivots, failure-test (false breakout) trigger, RSI-divergence confirmation, and risk management with entry at trigger close, stop beyond the failure-test wick, 2R first target, opposite-level second target, and fixed-fractional position sizing.
+- `FailureTestReversalAgent` in the momentum strategies coordinator; strategy included in `analyze_ticker` momentum consensus, ingest stage tracking, and the dashboard master-strategies panel (tab, per-pillar bars, trade-plan chips, English/Bengali intro).
+- **Unified sized trade plans** (`momentum-shared/trade-plan.ts`): every momentum strategy (Minervini SEPA, CAN SLIM, Darvas Box, Livermore Pivot, Failure Test Reversal) now emits `key_metrics.trade_plan` with entry, stop-loss, targets, and share quantity sized from the portfolio account's capital and risk-per-trade percent (position capped at 20% of equity). Sell-direction plans are exit/avoid advisories — DSE permits no short selling.
+- **Today's Setups screen** (dashboard `#setups`, `GET /api/setups`): actionable order tickets scanned from the latest analysis snapshots, ranked, with staleness flags and an actionable-buys-only filter.
+- **Paper-trading journal** (`tracked_plans` table, `/api/journal*` endpoints, journal section on the Setups screen): track any setup, auto-evaluate outcomes against subsequent daily bars (conservative fills: stop before target, gaps charged against the trade), per-strategy win rate / average R / total R.
+- **Backtest CLI** (`npm run backtest -- --symbol ACI[,X] [--strategy k] [--watchlist] [--json]`): walk-forward replay of strategy plans over historical OHLCV with the same fill model; reports trades, win %, avg R, total R per strategy.
+- **Briefing alerts**: daily briefing gains "Strategy trade setups" and "Paper-trading journal alerts" sections (fresh actionable buys; fills/stops/targets from the journal).
+
+### Fixed
+- **OHLCV trade_date corruption**: 82,988 rows stored JSON-quoted ISO datetimes (`"2026-01-05T00:00:00.000Z"`) in `trade_date`, breaking lexicographic date ordering and duplicating 10,275 ticker-days against clean rows. Data normalized in place (backup kept at `data/stockbuddy.sqlite.bak-2026-07-19-datefix`); `upsertOhlcvBatch` now normalizes dates at the chokepoint so scrapers cannot re-corrupt the table. Analysis snapshots created before this fix were computed on scrambled history — re-run analyses.
+- Trade-plan fill model: reversal entries (failure-test) use limit semantics (fill on touch, better price on gap-downs); breakout entries cap the chase at 5% above the planned entry instead of chasing runaway gap-ups. Corrupt bars (zero/negative prices) can no longer fill or stop simulated trades.
+
 ## [2.0.0] - 2026-06-24
 
 ### Changed

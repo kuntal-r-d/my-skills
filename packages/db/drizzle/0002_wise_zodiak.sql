@@ -1,0 +1,1 @@
+ALTER TABLE `watchlist_tickers` ADD `cadence` text;

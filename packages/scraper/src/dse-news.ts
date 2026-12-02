@@ -1,11 +1,7 @@
 import * as cheerio from 'cheerio';
-import { fetchPostText, normalizeDate } from './utils.js';
+import { normalizeDate } from './utils.js';
 import type { NewsRow } from './news/types.js';
-
-const DSE_NEWS_BASES = [
-  'https://www.dsebd.org/old_news.php',
-  'https://dsebd.org/old_news.php',
-] as const;
+import { fetchDseLiveNews } from './dse-api.js';
 
 /** DSE old_news.php criteria codes (bdshare-compatible). */
 export type DseNewsCriteria = 1 | 2 | 3;
@@ -51,30 +47,21 @@ export function parseDseNewsArchiveHtml(
   return items;
 }
 
-/** Fetch PSI (1), corporate (2), or all (3) news from DSE old_news.php. */
+/**
+ * Fetch PSI (1), corporate (2), or all (3) DSE news. old_news.php is retired (HTTP 410);
+ * this reads the new www.dse.com.bd /api/live/news feed (default window: last 7 days).
+ */
 export async function fetchDseNewsArchive(opts: DseNewsFetchOpts = {}): Promise<NewsRow[]> {
   const criteria = opts.criteria ?? 3;
-  const fields: Record<string, string> = {
-    criteria: String(criteria),
-    archive: 'news',
-  };
-  if (opts.symbol) fields.inst = opts.symbol.toUpperCase();
-  if (opts.startDate) fields.startDate = opts.startDate;
-  if (opts.endDate) fields.endDate = opts.endDate;
-
-  const category =
-    criteria === 1 ? 'price_sensitive' : criteria === 2 ? 'corporate' : 'general';
   const sourceId =
     criteria === 1 ? 'dse_psn' : criteria === 2 ? 'dse_corporate' : 'dse_news';
-
-  for (const url of DSE_NEWS_BASES) {
-    const html = await fetchPostText(url, fields);
-    if (!html) continue;
-    const rows = parseDseNewsArchiveHtml(html, { sourceId, category });
-    if (rows.length > 0) return rows;
-  }
-
-  return [];
+  return fetchDseLiveNews({
+    from: opts.startDate,
+    to: opts.endDate,
+    code: opts.symbol,
+    criteria,
+    sourceId,
+  });
 }
 
 export async function fetchDsePriceSensitiveNews(symbol?: string): Promise<NewsRow[]> {

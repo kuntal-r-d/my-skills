@@ -1,0 +1,245 @@
+{
+  "_readme": {
+    "purpose": "Durable, git-tracked source of truth for the DSE watchlist. A rebuild / migrate / db:restore-snapshot never edits this file, so re-running the importer always restores the exact list.",
+    "usage": "node scripts/import-watchlist.mjs [--replace]   (--replace wipes the DB watchlist first, then loads this file)",
+    "fields": {
+      "ticker": "DSE symbol (created if new; added exactly, never fuzzy-matched)",
+      "purpose": "'investment' or 'trading' (momentum) watchlist book",
+      "cadence": "how often to review: 'daily' | 'weekly' | 'monthly' (editable per symbol in the dashboard)"
+    },
+    "notes": "NATLIFEINS was 'NATLIFINS' and PRIMEINSUR was 'PRIMEINS' on the source image — corrected to canonical DSE codes. EHL and SPCL are added as-is; they will show empty until a symbol with data exists on the DSE archive. 2026-08-10: added missing Top-25 names (SOUTHEASTB, NCCBANK, PEOPLESINS, BATASHOE, BGIC, DHAKAINS) and sorted full watchlist alphabetically."
+  },
+  "source": "Merged: prior IMK Fintech School list (2026-07-18) + Top 25 Fundamental Stocks with Bullish Momentum (2026-08-10); sorted A-Z",
+  "watchlist": [
+    {
+      "ticker": "ACMELAB",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "ANWARGALV",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "APEXFOOT",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "ASIAINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "ASIAPACINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BATASHOE",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BGIC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BSC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BSCPLC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BSRMLTD",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BSRMSTEEL",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "BXPHARMA",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "CENTRALINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "CONFIDCEM",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "CRYSTALINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "CVOPRL",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "DBH",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "DELTALIFE",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "DHAKABANK",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "DHAKAINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "EASTERNINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "EHL",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "IDLC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "KDSALTD",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "LHB",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "MEGHNALIFE",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "MJLBD",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "MTB",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "NATLIFEINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "NAVANAPHAR",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "NCCBANK",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "OLYMPIC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PARAMOUNT",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PEOPLESINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PIONEERINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PRIMEBANK",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PRIMEINSUR",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "PROVATIINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "RENATA",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "REPUBLIC",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "ROBI",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "RUPALILIFE",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "SOUTHEASTB",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "SPCL",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "SQURPHARMA",
+      "purpose": "trading",
+      "cadence": "monthly"
+    },
+    {
+      "ticker": "STANDARINS",
+      "purpose": "trading",
+      "cadence": "monthly"
+    }
+  ]
+}

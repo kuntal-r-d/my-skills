@@ -3,6 +3,7 @@ import { CANONICAL_SECTORS, normalizeSector, sectorSlug } from '@stock-buddy/cor
 import { rowsFromExecute, type Db } from './client.js';
 import {
   analysisSnapshots,
+  closedTrades,
   dataFreshness,
   fundamentalsSnapshots,
   ingestRuns,
@@ -19,10 +20,12 @@ import {
   skillOverrides,
   shareholdingMonthly,
   tickers,
+  trackedPlans,
   watchlistTickers,
   predictionOutcomes,
 } from './schema.js';
 import { findUniqueNearMatch, isStubTicker } from './symbols.js';
+import { simulatePlanOutcome } from './plan-eval.js';
 
 export async function getTickerBySymbolExact(db: Db, symbol: string) {
   const upper = symbol.toUpperCase();
@@ -190,6 +193,16 @@ export async function mergeStubTicker(db: Db, stubSymbol: string, canonicalSymbo
   return true;
 }
 
+/**
+ * trade_date must be a plain YYYY-MM-DD string. Some scraper paths have
+ * historically produced JSON-quoted ISO datetimes ('"2026-01-05T00:00:00.000Z"'),
+ * which corrupt lexicographic date ordering — normalize at this chokepoint.
+ */
+export function normalizeTradeDate(value: string): string {
+  const s = String(value).replace(/^"+|"+$/g, '');
+  return s.slice(0, 10);
+}
+
 export async function upsertOhlcvBatch(
   db: Db,
   tickerId: number,
@@ -209,7 +222,7 @@ export async function upsertOhlcvBatch(
     .values(
       rows.map((r) => ({
         tickerId,
-        tradeDate: r.tradeDate,
+        tradeDate: normalizeTradeDate(r.tradeDate),
         open: r.open,
         high: r.high,
         low: r.low,
@@ -474,6 +487,7 @@ export async function upsertPosition(
   data: {
     qty: number;
     avgCost: number;
+    salableQty?: number;
     sector?: string;
     stopLevel?: number;
     targetLevel?: number;
@@ -488,6 +502,7 @@ export async function upsertPosition(
     purpose,
     qty: data.qty,
     avgCost: data.avgCost,
+    salableQty: data.salableQty,
     sector: data.sector,
     stopLevel: data.stopLevel,
     targetLevel: data.targetLevel,
@@ -502,6 +517,7 @@ export async function upsertPosition(
         set: {
           qty: data.qty,
           avgCost: data.avgCost,
+          salableQty: data.salableQty,
           sector: data.sector,
           stopLevel: data.stopLevel,
           targetLevel: data.targetLevel,
@@ -519,6 +535,7 @@ export async function upsertPosition(
       set: {
         qty: sql`${portfolioPositions.qty} + excluded.qty`,
         avgCost: sql`((${portfolioPositions.qty} * ${portfolioPositions.avgCost}) + (excluded.qty * excluded.avg_cost)) / (${portfolioPositions.qty} + excluded.qty)`,
+        salableQty: sql`COALESCE(excluded.salable_qty, ${portfolioPositions.salableQty})`,
         sector: sql`COALESCE(excluded.sector, ${portfolioPositions.sector})`,
         stopLevel: sql`COALESCE(excluded.stop_level, ${portfolioPositions.stopLevel})`,
         targetLevel: sql`COALESCE(excluded.target_level, ${portfolioPositions.targetLevel})`,
@@ -603,6 +620,7 @@ export async function replacePortfolioPositionWithFill(
   data: {
     qty: number;
     price: number;
+    salableQty?: number;
     tradeDate?: string;
     purpose?: PortfolioPurpose;
     sector?: string;
@@ -621,6 +639,7 @@ export async function replacePortfolioPositionWithFill(
     {
       qty: data.qty,
       avgCost: data.price,
+      salableQty: data.salableQty,
       sector: data.sector,
       stopLevel: data.stopLevel,
       targetLevel: data.targetLevel,
@@ -642,6 +661,138 @@ export async function replacePortfolioPositionWithFill(
     })
     .returning();
   return lot!;
+}
+
+// --- Closed-trade journal ---------------------------------------------------
+
+export interface ClosedTradeInput {
+  purpose?: PortfolioPurpose;
+  tradeNo?: number | null;
+  strategy?: string | null;
+  entryDate: string;
+  exitDate: string;
+  entryQty: number;
+  exitQty: number;
+  buyPrice: number;
+  avgCostWithCommission: number;
+  salePrice: number;
+  avgSellAfterCommission: number;
+  marketContext?: string | null;
+  comment?: string | null;
+}
+
+interface ClosedTradeRow {
+  entryDate: string;
+  exitDate: string;
+  entryQty: number;
+  exitQty: number;
+  avgCostWithCommission: number;
+  avgSellAfterCommission: number;
+}
+
+function daysBetween(entry: string, exit: string): number | null {
+  const a = Date.parse(entry);
+  const b = Date.parse(exit);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86_400_000);
+}
+
+/**
+ * Compute the spreadsheet's arithmetic columns from a stored closed-trade row.
+ * P/L is measured on the exited quantity against the commission-adjusted prices,
+ * matching the user's "Trade Summary" (e.g. (25.4363-21.1528)/21.1528 = 20.25%).
+ */
+export function deriveClosedTrade(row: ClosedTradeRow, capitalBdt?: number | null) {
+  const totalCostValue = row.entryQty * row.avgCostWithCommission;
+  const exitedCostBasis = row.exitQty * row.avgCostWithCommission;
+  const totalSellValue = row.exitQty * row.avgSellAfterCommission;
+  const gainLoss = totalSellValue - exitedCostBasis;
+  const plPct = exitedCostBasis > 0 ? (gainLoss / exitedCostBasis) * 100 : null;
+  const holdingDays = daysBetween(row.entryDate, row.exitDate);
+  const allocationPct = capitalBdt && capitalBdt > 0 ? (totalCostValue / capitalBdt) * 100 : null;
+  return { totalCostValue, totalSellValue, gainLoss, plPct, holdingDays, allocationPct };
+}
+
+export async function recordClosedTrade(
+  db: Db,
+  accountId: number,
+  tickerId: number,
+  data: ClosedTradeInput,
+) {
+  const [row] = await db
+    .insert(closedTrades)
+    .values({
+      accountId,
+      tickerId,
+      purpose: data.purpose ?? 'investment',
+      tradeNo: data.tradeNo ?? null,
+      strategy: data.strategy ?? null,
+      entryDate: data.entryDate,
+      exitDate: data.exitDate,
+      entryQty: data.entryQty,
+      exitQty: data.exitQty,
+      buyPrice: data.buyPrice,
+      avgCostWithCommission: data.avgCostWithCommission,
+      salePrice: data.salePrice,
+      avgSellAfterCommission: data.avgSellAfterCommission,
+      marketContext: data.marketContext ?? null,
+      comment: data.comment ?? null,
+    })
+    .returning();
+  return row!;
+}
+
+/** Closed trades for an account (newest exit first), each with derived P&L columns and symbol. */
+export async function getClosedTrades(
+  db: Db,
+  accountId: number,
+  opts?: { purpose?: PortfolioPurpose; tickerId?: number; limit?: number },
+) {
+  const conditions = [eq(closedTrades.accountId, accountId)];
+  if (opts?.purpose) conditions.push(eq(closedTrades.purpose, opts.purpose));
+  if (opts?.tickerId) conditions.push(eq(closedTrades.tickerId, opts.tickerId));
+
+  const [acct] = await db
+    .select({ capitalBdt: portfolioAccounts.capitalBdt })
+    .from(portfolioAccounts)
+    .where(eq(portfolioAccounts.id, accountId))
+    .limit(1);
+  const capital = acct?.capitalBdt ?? null;
+
+  const base = db
+    .select({ trade: closedTrades, symbol: tickers.symbol })
+    .from(closedTrades)
+    .innerJoin(tickers, eq(closedTrades.tickerId, tickers.id))
+    .where(and(...conditions))
+    .orderBy(desc(closedTrades.exitDate), desc(closedTrades.createdAt));
+
+  const rows = opts?.limit ? await base.limit(opts.limit) : await base;
+  return rows.map((r) => ({ ...r.trade, symbol: r.symbol, ...deriveClosedTrade(r.trade, capital) }));
+}
+
+/** Aggregate realized P&L, win rate, and count for a book (or all books). */
+export async function getClosedTradesSummary(
+  db: Db,
+  accountId: number,
+  purpose?: PortfolioPurpose,
+) {
+  const trades = await getClosedTrades(db, accountId, { purpose });
+  const count = trades.length;
+  const wins = trades.filter((t) => t.gainLoss > 0).length;
+  const realizedPnl = trades.reduce((s, t) => s + t.gainLoss, 0);
+  const exitedCostBasis = trades.reduce((s, t) => s + t.exitQty * t.avgCostWithCommission, 0);
+  return {
+    count,
+    wins,
+    losses: count - wins,
+    winRatePct: count ? (wins / count) * 100 : null,
+    realizedPnl,
+    realizedPnlPct: exitedCostBasis > 0 ? (realizedPnl / exitedCostBasis) * 100 : null,
+  };
+}
+
+export async function deleteClosedTrade(db: Db, id: number): Promise<void> {
+  await db.delete(closedTrades).where(eq(closedTrades.id, id));
 }
 
 export async function getPortfolioLots(
@@ -1232,6 +1383,7 @@ export async function listWatchlist(
       id: watchlistTickers.id,
       tickerId: watchlistTickers.tickerId,
       purpose: watchlistTickers.purpose,
+      cadence: watchlistTickers.cadence,
       addedAt: watchlistTickers.addedAt,
       symbol: tickers.symbol,
       name: tickers.name,
@@ -1244,15 +1396,50 @@ export async function listWatchlist(
     .orderBy(watchlistTickers.addedAt);
 }
 
+export type WatchCadence = 'daily' | 'weekly' | 'monthly';
+
 export async function addToWatchlist(
   db: Db,
   tickerId: number,
   purpose: 'investment' | 'trading' = 'investment',
+  cadence?: WatchCadence | null,
 ) {
+  if (cadence !== undefined) {
+    await db
+      .insert(watchlistTickers)
+      .values({ tickerId, purpose, cadence })
+      .onConflictDoUpdate({
+        target: [watchlistTickers.tickerId, watchlistTickers.purpose],
+        set: { cadence },
+      });
+    return;
+  }
   await db
     .insert(watchlistTickers)
     .values({ tickerId, purpose })
     .onConflictDoNothing({ target: [watchlistTickers.tickerId, watchlistTickers.purpose] });
+}
+
+/** Set (or clear, with null) the watch cadence for a watchlist entry. */
+export async function setWatchlistCadence(
+  db: Db,
+  tickerId: number,
+  purpose: 'investment' | 'trading',
+  cadence: WatchCadence | null,
+) {
+  await db
+    .update(watchlistTickers)
+    .set({ cadence })
+    .where(and(eq(watchlistTickers.tickerId, tickerId), eq(watchlistTickers.purpose, purpose)));
+}
+
+/** Remove every watchlist entry (optionally only one book). Used by the JSON re-import. */
+export async function clearWatchlist(db: Db, purpose?: 'investment' | 'trading'): Promise<void> {
+  if (purpose) {
+    await db.delete(watchlistTickers).where(eq(watchlistTickers.purpose, purpose));
+  } else {
+    await db.delete(watchlistTickers);
+  }
 }
 
 export async function removeFromWatchlist(
@@ -1341,6 +1528,198 @@ export async function listRecentAnalyses(db: Db, limit = 30) {
       investmentScore: sql<number | null>`CAST(json_extract(${analysisSnapshots.payload}, '$.synthesis.investment.composite_1_10') AS INTEGER)`,
       momentumScore: sql<number | null>`CAST(json_extract(${analysisSnapshots.payload}, '$.synthesis.momentum.composite_1_10') AS INTEGER)`,
       riskRating: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.risk.rating')`,
+    })
+    .from(analysisSnapshots)
+    .innerJoin(tickers, eq(analysisSnapshots.tickerId, tickers.id))
+    .innerJoin(
+      latestPerTicker,
+      and(
+        eq(analysisSnapshots.tickerId, latestPerTicker.tickerId),
+        eq(analysisSnapshots.createdAt, latestPerTicker.maxCreated),
+      ),
+    )
+    .orderBy(desc(analysisSnapshots.createdAt))
+    .limit(limit);
+
+  return rows;
+}
+
+export interface TrackedPlanInput {
+  tickerId: number;
+  strategy: string;
+  direction: string;
+  entryType?: string;
+  planStatus: string;
+  signalDate: string;
+  entry: number;
+  stopLoss: number;
+  takeProfit1: number;
+  takeProfit2?: number | null;
+  quantity?: number | null;
+  riskPerShare?: number | null;
+  riskAmount?: number | null;
+  notes?: string | null;
+  emotionalState?: string | null;
+}
+
+export async function createTrackedPlan(db: Db, input: TrackedPlanInput) {
+  const status = input.direction === 'buy' ? 'pending' : 'advisory';
+  const [row] = await db
+    .insert(trackedPlans)
+    .values({ ...input, status })
+    .returning();
+  return row;
+}
+
+export async function listTrackedPlans(db: Db, opts: { status?: string } = {}) {
+  const conditions = opts.status ? [eq(trackedPlans.status, opts.status)] : [];
+  const rows = await db
+    .select({
+      plan: trackedPlans,
+      symbol: tickers.symbol,
+    })
+    .from(trackedPlans)
+    .innerJoin(tickers, eq(trackedPlans.tickerId, tickers.id))
+    .where(conditions.length ? and(...conditions) : undefined)
+    .orderBy(desc(trackedPlans.createdAt));
+  return rows.map((r) => ({ ...r.plan, symbol: r.symbol }));
+}
+
+export async function updateTrackedPlan(db: Db, id: number, patch: Record<string, unknown>) {
+  const [row] = await db
+    .update(trackedPlans)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(trackedPlans.id, id))
+    .returning();
+  return row ?? null;
+}
+
+export async function deleteTrackedPlan(db: Db, id: number) {
+  await db.delete(trackedPlans).where(eq(trackedPlans.id, id));
+}
+
+/**
+ * Re-simulate all pending/open tracked plans against OHLCV bars recorded
+ * after each plan's signal date. Returns the number of plans whose status
+ * changed. Sell-direction advisories are not simulated (no shorting on DSE).
+ */
+export async function evaluateTrackedPlans(db: Db) {
+  const open = await db
+    .select()
+    .from(trackedPlans)
+    .where(inArray(trackedPlans.status, ['pending', 'open']));
+
+  let changed = 0;
+  for (const plan of open) {
+    const bars = await db
+      .select({
+        tradeDate: ohlcvDaily.tradeDate,
+        open: ohlcvDaily.open,
+        high: ohlcvDaily.high,
+        low: ohlcvDaily.low,
+        close: ohlcvDaily.close,
+      })
+      .from(ohlcvDaily)
+      .where(and(eq(ohlcvDaily.tickerId, plan.tickerId), sql`${ohlcvDaily.tradeDate} > ${plan.signalDate}`))
+      .orderBy(asc(ohlcvDaily.tradeDate));
+    if (!bars.length) continue;
+
+    const outcome = simulatePlanOutcome(plan, bars);
+    const dirty =
+      outcome.status !== plan.status ||
+      outcome.filledPrice !== plan.filledPrice ||
+      outcome.closedPrice !== plan.closedPrice;
+    if (!dirty) continue;
+    await updateTrackedPlan(db, plan.id, {
+      status: outcome.status,
+      filledDate: outcome.filledDate,
+      filledPrice: outcome.filledPrice,
+      closedDate: outcome.closedDate,
+      closedPrice: outcome.closedPrice,
+      rMultiple: outcome.rMultiple,
+    });
+    changed += 1;
+  }
+  return changed;
+}
+
+/** Per-strategy paper-trading stats over closed tracked plans. */
+export async function trackedPlanStats(db: Db) {
+  const closed = await db
+    .select()
+    .from(trackedPlans)
+    .where(inArray(trackedPlans.status, ['stopped', 'target1', 'target2']));
+
+  const byStrategy = new Map<string, { n: number; wins: number; totalR: number }>();
+  for (const p of closed) {
+    const r = p.rMultiple ?? 0;
+    const s = byStrategy.get(p.strategy) ?? { n: 0, wins: 0, totalR: 0 };
+    s.n += 1;
+    if (r > 0) s.wins += 1;
+    s.totalR += r;
+    byStrategy.set(p.strategy, s);
+  }
+  return Object.fromEntries(
+    [...byStrategy.entries()].map(([k, s]) => [
+      k,
+      {
+        closed_trades: s.n,
+        win_rate: s.n ? Math.round((s.wins / s.n) * 1000) / 10 : null,
+        avg_r: s.n ? Math.round((s.totalR / s.n) * 100) / 100 : null,
+        total_r: Math.round(s.totalR * 100) / 100,
+      },
+    ]),
+  );
+}
+
+/**
+ * Latest analysis snapshot per ticker with the momentum strategies block and
+ * last close, for the trade-setups surface. Plans are parsed by the caller.
+ */
+export async function listTradeSetupRows(db: Db, limit = 200) {
+  const latestPerTicker = db
+    .select({
+      tickerId: analysisSnapshots.tickerId,
+      maxCreated: sql<Date>`max(${analysisSnapshots.createdAt})`.as('max_created'),
+    })
+    .from(analysisSnapshots)
+    .groupBy(analysisSnapshots.tickerId)
+    .as('latest_per_ticker');
+
+  const rows = await db
+    .select({
+      symbol: tickers.symbol,
+      tickerId: analysisSnapshots.tickerId,
+      asOf: analysisSnapshots.asOf,
+      createdAt: analysisSnapshots.createdAt,
+      momentumScore: sql<number | null>`CAST(json_extract(${analysisSnapshots.payload}, '$.synthesis.momentum.composite_1_10') AS INTEGER)`,
+      strategiesJson: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.momentum_trading.strategies')`,
+      payloadAsOf: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.as_of')`,
+      buySignalJson: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.daily_buy_signal')`,
+      momentumSummaryJson: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.momentum_trading.summary')`,
+      synthesisMomentumJson: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.synthesis.momentum')`,
+      technicalCardJson: sql<string | null>`json_extract(${analysisSnapshots.payload}, '$.agent_cards.technical')`,
+      // Last 10 closes, newest first - the only OHLCV the consolidated buy signal needs
+      // (last close + 10-day MA for its over-extension guard).
+      recentClosesJson: sql<string | null>`(
+        SELECT json_group_array(c) FROM (
+          SELECT o.close AS c FROM ohlcv_daily o
+          WHERE o.ticker_id = ${analysisSnapshots.tickerId}
+          ORDER BY o.trade_date DESC LIMIT 10
+        )
+      )`,
+      lastClose: sql<number | null>`(
+        SELECT o.close FROM ohlcv_daily o
+        WHERE o.ticker_id = ${analysisSnapshots.tickerId}
+        ORDER BY o.trade_date DESC LIMIT 1
+      )`,
+      // Last session that actually traded: DSE keeps listing suspended names with a flat,
+      // zero-volume reference bar, which must not make them look fresh.
+      lastTradeDate: sql<string | null>`(
+        SELECT o.trade_date FROM ohlcv_daily o
+        WHERE o.ticker_id = ${analysisSnapshots.tickerId} AND o.volume > 0
+        ORDER BY o.trade_date DESC LIMIT 1
+      )`,
     })
     .from(analysisSnapshots)
     .innerJoin(tickers, eq(analysisSnapshots.tickerId, tickers.id))

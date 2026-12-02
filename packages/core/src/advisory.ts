@@ -1,11 +1,14 @@
-/** Advisory vs educational output mode (STOCK_BUDDY_ADVISORY_MODE). Default: advisory (on). */
-
+/**
+ * Advisory vs educational output mode (STOCK_BUDDY_ADVISORY_MODE).
+ *
+ * Default: educational (off) — safe for any shared or public deployment, since only
+ * registered research analysts may publish buy/sell calls in Bangladesh.
+ * Set STOCK_BUDDY_ADVISORY_MODE=1 (on / true / yes / advisory) in a personal .env to get
+ * direct, actionable phrasing for your own portfolio.
+ */
 export function isAdvisoryMode(): boolean {
-  const v = (process.env.STOCK_BUDDY_ADVISORY_MODE ?? '1').trim().toLowerCase();
-  if (v === '0' || v === 'false' || v === 'no' || v === 'off' || v === 'educational') {
-    return false;
-  }
-  return true;
+  const v = (process.env.STOCK_BUDDY_ADVISORY_MODE ?? '0').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes' || v === 'on' || v === 'advisory';
 }
 
 export function getDisclaimer(): string {

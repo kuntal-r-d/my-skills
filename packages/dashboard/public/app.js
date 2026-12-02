@@ -99,7 +99,7 @@ function showToast(message, kind = 'info', durationMs) {
 }
 
 function portfolioBookLabel(purpose) {
-  return purpose === 'trading' ? 'momentum trading' : 'investment';
+  return purpose === 'trading' ? 'Momentum' : 'Investment';
 }
 
 let actionModalResolve = null;
@@ -385,6 +385,7 @@ const VALID_PANELS = new Set([
   'discover',
   'portfolio',
   'watchlist',
+  'setups',
   'briefing',
   'glossary',
   'analytics',
@@ -451,6 +452,8 @@ async function loadPanelData(panel, { ticker } = {}) {
       return loadPortfolio();
     case 'briefing':
       return loadBriefing();
+    case 'setups':
+      return Promise.all([loadSetups(), loadJournal()]);
     case 'news':
       return loadNews();
     case 'macro':
@@ -1639,6 +1642,11 @@ async function loadPortfolio() {
     }
     bindPortfolioPanel(tableEl, purpose);
 
+    const closedEl = $(`#portfolio-${purpose}-closed`);
+    if (closedEl && UI?.renderClosedTradesTable) {
+      closedEl.innerHTML = UI.renderClosedTradesTable(portfolio.closed_trades, { realized: portfolio.realized });
+    }
+
     renderPortfolioCharts(purpose, portfolio);
   }
   resizePortfolioCharts();
@@ -1665,6 +1673,8 @@ async function loadPortfolio() {
           })
         : '');
   }
+
+  applyPortfolioBookVisibility();
 }
 
 async function addPortfolioPosition(purpose) {
@@ -1715,6 +1725,52 @@ async function addPortfolioPosition(purpose) {
   return true;
 }
 
+async function addClosedTrade(purpose) {
+  const form = $(`.closed-add-form[data-purpose="${purpose}"]`);
+  if (!form) return false;
+  const val = (cls) => form.querySelector(`.${cls}`)?.value.trim();
+  const numOrUndef = (cls) => {
+    const v = val(cls);
+    return v === '' || v == null ? undefined : Number(v);
+  };
+  const symbol = (val('ct-symbol') || '').toUpperCase();
+  const body = {
+    purpose,
+    ticker: symbol,
+    trade_no: numOrUndef('ct-trade-no'),
+    strategy: val('ct-strategy') || undefined,
+    entry_date: val('ct-entry'),
+    exit_date: val('ct-exit'),
+    quantity: numOrUndef('ct-qty'),
+    buy_price: numOrUndef('ct-buy'),
+    avg_cost_with_commission: numOrUndef('ct-avgcost'),
+    sale_price: numOrUndef('ct-sale'),
+    avg_sell_after_commission: numOrUndef('ct-avgsell'),
+    market_context: val('ct-context') || undefined,
+    comment: val('ct-comment') || undefined,
+  };
+  if (!body.ticker || !body.entry_date || !body.exit_date || body.quantity == null || body.buy_price == null || body.sale_price == null) {
+    showToast('Symbol, entry/exit date, qty, buy price and sale price are required', 'error');
+    return false;
+  }
+  await api('/api/portfolio/closed-trades', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  form.querySelectorAll('input').forEach((i) => { i.value = ''; });
+  showToast(`Added closed trade for ${symbol}`, 'ok');
+  await loadPortfolio();
+  return true;
+}
+
+async function deleteClosedTrade(id) {
+  if (!confirm('Delete this closed trade?')) return;
+  await api(`/api/portfolio/closed-trades/${id}`, { method: 'DELETE' });
+  showToast('Trade deleted', 'ok');
+  await loadPortfolio();
+}
+
 async function addWatchlistSymbol(purpose, symbol) {
   const sel = $(`#watch-select-${purpose}`);
   const sym = String(symbol ?? sel?.value ?? '').trim().toUpperCase();
@@ -1753,6 +1809,18 @@ async function loadWatchlists() {
         await api(`/api/watchlist/${sym}?purpose=${btn.dataset.purpose}`, { method: 'DELETE' });
         loadWatchlists();
         showToast(`Removed ${sym} from ${btn.dataset.purpose} watchlist`, 'info');
+      });
+    });
+    el.querySelectorAll('.watch-cadence').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const sym = sel.dataset.symbol;
+        const cadence = sel.value || null;
+        await api(`/api/watchlist/${sym}/cadence`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ purpose: sel.dataset.purpose, cadence }),
+        });
+        showToast(`${sym} → watch ${cadence ?? 'off'}`, 'ok');
       });
     });
   }
@@ -1869,6 +1937,182 @@ async function runDiscover() {
   } catch (e) {
     $('#discover-status').textContent = `Error: ${e.message}`;
   }
+}
+
+let lastSetupsPayload = null;
+
+async function loadSetups() {
+  const list = $('#setups-list');
+  if (!list) return;
+  list.innerHTML = '<p class="muted">Loading setups…</p>';
+  const data = await api('/api/setups');
+  lastSetupsPayload = data;
+  renderSetups();
+}
+
+/** Ticker-level consolidated verdict -> badge class + label. */
+const SETUP_VERDICT_BADGES = {
+  BUY: { cls: 'ok', label: 'BUY' },
+  WAIT: { cls: 'warn', label: 'WAIT — pullback' },
+  WATCH: { cls: '', label: 'WATCH' },
+  AVOID: { cls: 'fail', label: 'AVOID' },
+};
+
+/** True when the whole ticker reads BUY on a fresh analysis - the only row worth acting on. */
+function isActionableSetup(s) {
+  return s?.buy_signal?.verdict === 'BUY' && !s.stale;
+}
+
+function renderSetups() {
+  const data = lastSetupsPayload;
+  const list = $('#setups-list');
+  if (!data || !list) return;
+  const esc = UI?.esc ?? ((s) => String(s ?? ''));
+  const actionableOnly = $('#setups-actionable-only')?.checked ?? true;
+
+  const meta = $('#setups-meta');
+  if (meta) {
+    const planCount = data.counts.strategy_actionable_plans;
+    const downgraded = planCount != null ? Math.max(0, planCount - data.counts.actionable_buys) : 0;
+    meta.textContent = `${data.counts.actionable_buys} consolidated buy verdict(s) of ${data.counts.total} plans across analyzed tickers`
+      + (downgraded ? ` · ${downgraded} single-strategy plan(s) downgraded by the daily verdict` : '');
+  }
+  const disc = $('#setups-disclaimer');
+  if (disc) disc.textContent = data.disclaimer ?? '';
+
+  const rows = (data.setups ?? []).filter((s) => (actionableOnly ? isActionableSetup(s) : true));
+
+  if (!rows.length) {
+    const planCount = data.counts.strategy_actionable_plans ?? 0;
+    list.innerHTML = actionableOnly
+      ? `<p class="muted">No ticker currently carries a consolidated BUY verdict.${
+          planCount
+            ? ` ${planCount} single-strategy plan(s) are actionable but the daily momentum verdict downgrades them (a lone reversal attempt in a downtrend, or a name that has run too far ahead of its 10-day MA). Uncheck the filter to review them.`
+            : ' Uncheck the filter to see watch-list and stale plans, or run analyses (Analysis → Analyze Trading) to refresh signals.'
+        }</p>`
+      : '<p class="muted">No trade plans found — run ticker analyses first (Analysis → Analyze Trading).</p>';
+    return;
+  }
+
+  list.innerHTML = rows.map((s) => {
+    const p = s.plan;
+    const signal = s.buy_signal;
+    const chips = [
+      ['Entry', p.entry],
+      ['Stop loss', p.stop_loss],
+      ['Target 1', p.take_profit_1],
+      ['Target 2', p.take_profit_2],
+      ['R:R', p.risk_reward_tp1 != null ? `${p.risk_reward_tp1}:1` : null],
+      ['Qty', p.quantity],
+      ['Position', p.position_value != null ? `৳${Number(p.position_value).toLocaleString()}` : null],
+      ['Risk', p.risk_amount != null ? `৳${Number(p.risk_amount).toLocaleString()} (${p.risk_pct_per_trade}%)` : null],
+    ].filter(([, v]) => v != null && v !== '');
+    const notes = Array.isArray(p.notes) ? p.notes : [];
+    const staleBadge = s.stale ? '<span class="badge fail">stale analysis</span>' : '';
+
+    // Headline badge is the ticker-level daily momentum verdict, so this card says the same
+    // thing as the ticker detail page. The strategy's own plan status is a separate chip -
+    // one actionable strategy is not a buy signal on its own.
+    const verdict = signal?.verdict ? String(signal.verdict).toUpperCase() : null;
+    const badgeSpec = (verdict && SETUP_VERDICT_BADGES[verdict]) || null;
+    const verdictBadge = badgeSpec
+      ? `<span class="badge ${badgeSpec.cls}">${esc(badgeSpec.label)}</span>`
+      : '<span class="badge">VERDICT PENDING</span>';
+    const planLabel = `${p.status === 'actionable' ? 'actionable' : 'watch'} ${p.direction === 'buy' ? 'buy' : 'sell / exit'}`;
+
+    return `
+      <div class="section-card setup-card">
+        <div class="toolbar wrap">
+          <div>
+            <strong><a href="#ticker-detail/${esc(s.symbol)}" class="linkish">${esc(s.symbol)}</a></strong>
+            ${verdictBadge} ${staleBadge}
+            <span class="muted">${esc(s.strategy_label)} plan: ${esc(planLabel)}</span>
+            <span class="muted">grade ${esc(String(s.rating ?? '—'))}</span>
+          </div>
+          <div class="muted">analyzed ${esc(String(s.as_of ?? ''))} · last close ${s.last_close != null ? Number(s.last_close).toFixed(1) : '—'} (${esc(String(s.last_trade_date ?? ''))})</div>
+        </div>
+        <p class="muted setup-verdict-why">${esc(
+          signal?.rationale ?? 'No consolidated daily verdict on this snapshot — open the ticker to compute it.',
+        )}</p>
+        <div class="formula-row">${chips.map(([l, v]) => `<span class="formula-chip">${esc(String(l))}: ${esc(String(v))}</span>`).join('')}</div>
+        ${notes.length ? `<p class="muted setup-notes">${notes.map((n) => esc(String(n))).join(' ')}</p>` : ''}
+        <button type="button" class="btn-sm track-setup" data-symbol="${esc(s.symbol)}" data-strategy="${esc(s.strategy)}">Track in journal</button>
+      </div>`;
+  }).join('');
+
+  list.querySelectorAll('.track-setup').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const symbol = btn.dataset.symbol;
+      const strategy = btn.dataset.strategy;
+      const setup = (lastSetupsPayload?.setups ?? []).find((s) => s.symbol === symbol && s.strategy === strategy);
+      if (!setup) return;
+      btn.disabled = true;
+      try {
+        await api('/api/journal/track', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, strategy, plan: setup.plan, as_of: setup.as_of }),
+        });
+        showToast(`${symbol} ${strategy} tracked — outcome will be evaluated daily`, 'success');
+        loadJournal();
+      } catch (e) {
+        btn.disabled = false;
+        showToast(`Track failed: ${e.message}`, 'error');
+      }
+    });
+  });
+}
+
+async function loadJournal() {
+  const list = $('#journal-list');
+  if (!list) return;
+  const esc = UI?.esc ?? ((s) => String(s ?? ''));
+  list.innerHTML = '<p class="muted">Evaluating tracked plans…</p>';
+  const { plans, stats } = await api('/api/journal');
+
+  const statsEl = $('#journal-stats');
+  const strategies = Object.keys(stats ?? {});
+  if (statsEl) {
+    statsEl.innerHTML = strategies.length
+      ? `<div class="formula-row">${strategies.map((k) => {
+          const s = stats[k];
+          return `<span class="formula-chip">${esc(k)}: ${s.closed_trades} closed · win ${s.win_rate ?? '—'}% · avg ${s.avg_r ?? '—'}R · total ${s.total_r}R</span>`;
+        }).join('')}</div>`
+      : '<p class="muted">No closed paper trades yet — stats appear once tracked plans hit a stop or target.</p>';
+  }
+
+  if (!plans?.length) {
+    list.innerHTML = '<p class="muted">Nothing tracked yet. Use "Track in journal" on a setup card above.</p>';
+    return;
+  }
+  const badge = (st) => {
+    if (st === 'target1' || st === 'target2') return '<span class="badge ok">' + st + '</span>';
+    if (st === 'stopped' || st === 'expired') return '<span class="badge fail">' + st + '</span>';
+    return `<span class="badge">${st}</span>`;
+  };
+  list.innerHTML = `<table class="data-table"><thead><tr>
+      <th>Symbol</th><th>Strategy</th><th>Signal</th><th>Status</th><th>Entry</th><th>Stop</th><th>Target</th><th>Filled</th><th>Closed</th><th>R</th><th></th>
+    </tr></thead><tbody>${plans.map((p) => `
+      <tr>
+        <td><a href="#ticker-detail/${esc(p.symbol)}" class="linkish">${esc(p.symbol)}</a></td>
+        <td>${esc(p.strategy)}</td>
+        <td>${esc(p.signalDate)}</td>
+        <td>${badge(p.status)}</td>
+        <td>${p.entry}</td>
+        <td>${p.stopLoss}</td>
+        <td>${p.takeProfit1}${p.takeProfit2 != null ? ' / ' + p.takeProfit2 : ''}</td>
+        <td>${p.filledPrice != null ? `${p.filledPrice} (${esc(p.filledDate ?? '')})` : '—'}</td>
+        <td>${p.closedPrice != null ? `${p.closedPrice} (${esc(p.closedDate ?? '')})` : '—'}</td>
+        <td>${p.rMultiple != null ? `${p.rMultiple}R` : '—'}</td>
+        <td><button type="button" class="btn-sm journal-delete" data-id="${p.id}">✕</button></td>
+      </tr>`).join('')}</tbody></table>`;
+
+  list.querySelectorAll('.journal-delete').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api(`/api/journal/${btn.dataset.id}`, { method: 'DELETE' });
+      loadJournal();
+    });
+  });
 }
 
 let lastBriefingPayload = null;
@@ -2428,11 +2672,34 @@ $$('.sub-tab').forEach((btn) => {
   btn.addEventListener('click', () => showSubPanel(btn.dataset.sub));
 });
 
+// Portfolio per-book view tabs (Holdings / Journal / Charts), scoped to each .portfolio-book.
+$$('.book-view-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const book = btn.closest('.portfolio-book');
+    if (!book) return;
+    const view = btn.dataset.view;
+    book.querySelectorAll('.book-view-tab').forEach((t) => t.classList.toggle('active', t === btn));
+    book.querySelectorAll('.book-view-panel').forEach((p) => p.classList.toggle('active', p.dataset.view === view));
+    if (view === 'charts') resizePortfolioCharts();
+  });
+});
+
+// The global View switch (Both / Investment / Momentum) selects which book(s) show on the portfolio page.
+function applyPortfolioBookVisibility() {
+  const inv = $('.portfolio-book[data-book="investment"]');
+  const mom = $('.portfolio-book[data-book="trading"]');
+  if (inv) inv.classList.toggle('hidden', viewMode === 'momentum');
+  if (mom) mom.classList.toggle('hidden', viewMode === 'investment');
+  const hero = $('#portfolio-hero');
+  if (hero) hero.classList.toggle('hidden', viewMode !== 'both');
+}
+
 $$('.mode-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     $$('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
     viewMode = btn.dataset.mode;
     renderFullAnalysis();
+    applyPortfolioBookVisibility();
   });
 });
 
@@ -2493,6 +2760,9 @@ $('#panel-ticker-detail')?.addEventListener('click', async (e) => {
 
 bindClick('#run-discover', runDiscover);
 bindClick('#load-briefing', loadBriefing);
+bindClick('#load-setups', loadSetups);
+bindClick('#load-journal', loadJournal);
+document.querySelector('#setups-actionable-only')?.addEventListener('change', renderSetups);
 bindClick('#briefing-copy-md', copyBriefingMarkdown);
 bindClick('#refresh-home', () => loadOverview());
 
@@ -2540,6 +2810,18 @@ $$('.add-position').forEach((btn) => {
   });
 });
 
+$$('.add-closed-trade').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    addClosedTrade(btn.dataset.purpose);
+  });
+});
+
+// Delegated: delete a closed trade from either book's journal table.
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest?.('.closed-del');
+  if (btn?.dataset.closedId) deleteClosedTrade(btn.dataset.closedId);
+});
+
 const tradingSymbolSelect = $('.pos-symbol[data-purpose="trading"]');
 tradingSymbolSelect?.addEventListener('change', (e) => prefillTradingRisk(e.target.value));
 
@@ -2564,7 +2846,7 @@ bindAgentDetailModal();
 
 $('#sync-trading-portfolio')?.addEventListener('click', async () => {
   const { copied } = await api('/api/portfolio/sync-trading', { method: 'POST' });
-  showToast(`Copied ${copied} positions to momentum trading`, 'ok');
+  showToast(`Copied ${copied} positions to Momentum`, 'ok');
   await loadPortfolio();
 });
 

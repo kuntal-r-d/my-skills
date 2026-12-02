@@ -332,11 +332,39 @@ function riskSection(positions, news, macro) {
   }
   return [lines, items];
 }
+function realizedTradesSection(closedTrades, realized) {
+  const lines = [];
+  const items = [];
+  if (!closedTrades.length) return [lines, items];
+  const r = realized ?? {};
+  const pnl = typeof r.realizedPnl === "number" ? r.realizedPnl : null;
+  const pnlPct = typeof r.realizedPnlPct === "number" ? r.realizedPnlPct : null;
+  const winRate = typeof r.winRatePct === "number" ? r.winRatePct : null;
+  const count = typeof r.count === "number" ? r.count : closedTrades.length;
+  const money = (n) => `${n >= 0 ? "+" : "-"}\u09F3${Math.round(Math.abs(n)).toLocaleString()}`;
+  lines.push(
+    `Realized: ${count} closed trade(s), net ${pnl != null ? money(pnl) : "n/a"}${pnlPct != null ? ` (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(1)}%)` : ""}, win rate ${winRate != null ? `${winRate.toFixed(0)}%` : "n/a"}.`
+  );
+  for (const t of closedTrades.slice(0, 5)) {
+    const sym = t.ticker ?? "?";
+    const gl = typeof t.gain_loss === "number" ? t.gain_loss : null;
+    const pl = typeof t.pl_pct === "number" ? t.pl_pct : null;
+    const days = typeof t.no_of_days === "number" ? t.no_of_days : null;
+    const strat = t.strategy ? ` ${t.strategy}` : "";
+    lines.push(
+      `${sym}${strat}: exited ${t.exit_date ?? "?"} \u2014 ${gl != null ? money(gl) : "n/a"}${pl != null ? ` (${pl >= 0 ? "+" : ""}${pl.toFixed(1)}%)` : ""}${days != null ? `, held ${days}d` : ""}.`
+    );
+    items.push({ ticker: sym, gain_loss: gl, pl_pct: pl, no_of_days: days, purpose: t.purpose ?? null });
+  }
+  return [lines, items];
+}
 function build(data) {
   const asOf = data.as_of;
   const user = data.user;
   const portfolio = data.portfolio ?? {};
   const positions = portfolio.positions ?? [];
+  const closedTrades = portfolio.closed_trades ?? [];
+  const realized = portfolio.realized;
   const watch = data.watchlist ?? [];
   const calendar = data.calendar ?? [];
   const news = data.overnight_news ?? [];
@@ -355,7 +383,8 @@ function build(data) {
   const [calLines, calItems] = calendarSection(calendar, asOf);
   const [newsLines, newsItems] = newsSection(news, known);
   const [riskLines, riskItems] = riskSection(positions, news, macro);
-  const allGroups = [[regimeLine], posLines, watchLines, calLines, newsLines, riskLines, signalLines];
+  const [realizedLines, realizedItems] = realizedTradesSection(closedTrades, realized);
+  const allGroups = [[regimeLine], posLines, watchLines, calLines, newsLines, riskLines, signalLines, realizedLines];
   let modifiedTotal = 0;
   const cleaned = [];
   for (const g of allGroups) {
@@ -363,7 +392,7 @@ function build(data) {
     modifiedTotal += m;
     cleaned.push(cg);
   }
-  const [regimeC, posC, watchC, calC, newsC, riskC, signalC] = cleaned;
+  const [regimeC, posC, watchC, calC, newsC, riskC, signalC, realizedC] = cleaned;
   const regimeLineFinal = regimeC[0];
   if (modifiedTotal) flags.push("imperative_phrasing_rewritten");
   const nearCount = posItems.length + watchItems.length;
@@ -399,6 +428,11 @@ function build(data) {
     md.push("## 7. Portfolio & watchlist signal summary");
     md.push(...signalC.map((x) => x.startsWith("- ") || x.startsWith("**") || x === "" ? x : `- ${x}`));
   }
+  if (realizedC.length) {
+    md.push("");
+    md.push("## 8. Realized trades (closed journal)");
+    md.push(...realizedC.map((x) => `- ${x}`));
+  }
   md.push("");
   return {
     skill: "daily-briefing",
@@ -413,7 +447,8 @@ function build(data) {
       calendar_today: { lines: calC, items: calItems },
       overnight_news: { lines: newsC, items: newsItems },
       risk_items: { lines: riskC, items: riskItems },
-      signal_summary: { lines: signalC, items: signalItems }
+      signal_summary: { lines: signalC, items: signalItems },
+      realized_trades: { lines: realizedC, items: realizedItems }
     },
     item_counts: {
       positions: positions.length,
@@ -423,7 +458,8 @@ function build(data) {
       events_today: calItems.length,
       news: news.length,
       risk_items: riskItems.length,
-      signal_summary: signalItems.length
+      signal_summary: signalItems.length,
+      closed_trades: closedTrades.length
     },
     flags,
     disclaimer: getDisclaimer()

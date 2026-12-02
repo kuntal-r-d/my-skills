@@ -1,5 +1,6 @@
 import * as ind from '@stock-buddy/core';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
+import { buildSizedPlan, readAccount } from '../momentum-shared/trade-plan.js';
 
 const CATEGORY_WEIGHTS = { C: 0.15, A: 0.12, N: 0.13, S: 0.15, L: 0.18, I: 0.12, M: 0.15 };
 const CATEGORY_CRITERIA: Record<string, number[]> = {
@@ -132,7 +133,32 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
     flags,
     totalCriteria: 14,
     extraKeyMetrics: {
+      trade_plan: buildCanSlimPlan(px, hi52, relVol, data),
       formulas: { roc_12: rocV, relative_volume: Math.round(relVol * 100) / 100, market_roc: mktRoc },
     },
+  });
+}
+
+function buildCanSlimPlan(px: number, hi52: number, relVol: number, data: Record<string, unknown>) {
+  // O'Neil: buy the new-high breakout, cut every loss at 7-8%, take profits at 20-25%.
+  const atBreakout = px >= hi52 * 0.995 && px <= hi52 * 1.05;
+  const nearHigh = px >= hi52 * 0.9 && !atBreakout;
+  if (!atBreakout && !nearHigh) return null;
+
+  const actionable = atBreakout && relVol > 1.4;
+  const entry = atBreakout ? px : hi52 * 1.002;
+  const stop = entry * 0.925;
+  return buildSizedPlan({
+    strategy: 'can-slim',
+    direction: 'buy',
+    status: actionable ? 'actionable' : 'watch',
+    entry,
+    stopLoss: stop,
+    takeProfit1: entry * 1.2,
+    takeProfit2: entry * 1.25,
+    account: readAccount(data),
+    notes: actionable
+      ? ['New-high breakout on above-average volume. Hard rule: sell if it falls 7.5% below entry, no exceptions.']
+      : ['Near the 52-week high — buy only the breakout through it on volume > 1.4x average.'],
   });
 }

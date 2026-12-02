@@ -25,7 +25,7 @@
           <span class="mode-label">View:</span>
           <button type="button" class="mode-btn active" data-mode="both">Both</button>
           <button type="button" class="mode-btn" data-mode="investment">Investment</button>
-          <button type="button" class="mode-btn" data-mode="momentum">Trading</button>
+          <button type="button" class="mode-btn" data-mode="momentum">Momentum</button>
         </div>
         <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Open menu" aria-expanded="false">☰</button>
       </div>
@@ -45,6 +45,7 @@
       </div>
       <div class="nav-group">
         <span class="nav-group-label">My DSE</span>
+        <button type="button" class="tab" data-panel="setups">Setups</button>
         <button type="button" class="tab" data-panel="portfolio">Portfolio</button>
         <button type="button" class="tab" data-panel="watchlist">Watchlist</button>
         <button type="button" class="tab" data-panel="briefing">Briefing</button>
@@ -219,23 +220,55 @@
       <div id="portfolio-hero" class="portfolio-hero-host"></div>
       <div id="portfolio-claude-prompts" class="claude-prompt-host"></div>
       <div id="portfolio-account-summary" class="meta-bar"></div>
-      <p class="muted">Separate portfolios for long-term investment holdings and momentum trading positions.</p>
-      <div class="portfolio-stack portfolio-grid">
-        <div class="watchlist-panel">
-          <h3>Investment</h3>
-          <div class="portfolio-add toolbar wrap">
-            <input type="search" class="pos-filter" data-purpose="investment" placeholder="Filter symbols…" autocomplete="off" spellcheck="false" aria-label="Filter investment symbols" />
-            <select class="pos-symbol" data-purpose="investment" aria-label="Symbol">
-              <option value="">Choose symbol…</option>
-            </select>
-            <input class="pos-date" data-purpose="investment" type="date" aria-label="Trade date" title="Trade date" />
-            <input class="pos-qty" data-purpose="investment" type="number" placeholder="Qty" />
-            <input class="pos-cost" data-purpose="investment" type="number" placeholder="Price" step="any" />
-            <input class="pos-notes" data-purpose="investment" type="text" placeholder="Notes (optional)" />
-            <button type="button" class="add-position" data-purpose="investment">Add fill</button>
+      <p class="muted">Pick a book (Investment / Momentum) from the <strong>View</strong> switch above, then Holdings, Journal, or Charts.</p>
+      <div class="portfolio-books">
+
+        <section class="portfolio-book" data-book="investment">
+          <div class="portfolio-book-head">
+            <h3>Investment</h3>
+            <div id="portfolio-investment-summary" class="meta-bar"></div>
           </div>
-          <div id="portfolio-investment-summary" class="meta-bar"></div>
-          <div class="portfolio-panel-layout">
+          <nav class="book-view-tabs" role="tablist" data-book="investment">
+            <button type="button" class="book-view-tab active" data-view="holdings">Holdings</button>
+            <button type="button" class="book-view-tab" data-view="journal">Journal</button>
+            <button type="button" class="book-view-tab" data-view="charts">Charts</button>
+          </nav>
+          <div class="book-view-panel active" data-view="holdings">
+            <div class="portfolio-add toolbar wrap">
+              <input type="search" class="pos-filter" data-purpose="investment" placeholder="Filter symbols…" autocomplete="off" spellcheck="false" aria-label="Filter investment symbols" />
+              <select class="pos-symbol" data-purpose="investment" aria-label="Symbol">
+                <option value="">Choose symbol…</option>
+              </select>
+              <input class="pos-date" data-purpose="investment" type="date" aria-label="Trade date" title="Trade date" />
+              <input class="pos-qty" data-purpose="investment" type="number" placeholder="Qty" />
+              <input class="pos-cost" data-purpose="investment" type="number" placeholder="Price" step="any" />
+              <input class="pos-notes" data-purpose="investment" type="text" placeholder="Notes (optional)" />
+              <button type="button" class="add-position" data-purpose="investment">Add fill</button>
+            </div>
+            <div class="table-wrap portfolio-table-wrap" id="portfolio-investment-table"></div>
+          </div>
+          <div class="book-view-panel" data-view="journal">
+            <details class="closed-add">
+              <summary>+ Add closed trade</summary>
+              <div class="closed-add-form toolbar wrap" data-purpose="investment">
+                <input class="ct-trade-no" type="number" placeholder="Trade #" title="Trade # (optional)" />
+                <input class="ct-symbol" type="text" placeholder="Symbol" autocomplete="off" spellcheck="false" />
+                <input class="ct-strategy" type="text" placeholder="Strategy" />
+                <input class="ct-entry" type="date" title="Entry date" />
+                <input class="ct-exit" type="date" title="Exit date" />
+                <input class="ct-qty" type="number" placeholder="Qty" />
+                <input class="ct-buy" type="number" step="any" placeholder="Buy price" />
+                <input class="ct-avgcost" type="number" step="any" placeholder="Avg cost (comm.)" />
+                <input class="ct-sale" type="number" step="any" placeholder="Sale price" />
+                <input class="ct-avgsell" type="number" step="any" placeholder="Avg sell (comm.)" />
+                <input class="ct-context" type="text" placeholder="Market context" />
+                <input class="ct-comment" type="text" placeholder="Comment" />
+                <button type="button" class="add-closed-trade" data-purpose="investment">Add trade</button>
+              </div>
+            </details>
+            <div class="table-wrap portfolio-closed-wrap" id="portfolio-investment-closed"></div>
+          </div>
+          <div class="book-view-panel" data-view="charts">
             <div class="portfolio-charts">
               <div class="chart-box portfolio-chart-item">
                 <div class="portfolio-chart-canvas-wrap"><canvas id="sector-chart-investment"></canvas></div>
@@ -244,43 +277,74 @@
                 <div class="portfolio-chart-canvas-wrap"><canvas id="ticker-chart-investment"></canvas></div>
               </div>
             </div>
-            <div class="table-wrap portfolio-table-wrap" id="portfolio-investment-table"></div>
           </div>
-        </div>
-        <div class="watchlist-panel">
-          <h3>Momentum trading</h3>
-          <p class="muted momentum-trading-hint">Each level shows <strong>ATR</strong> and <strong>Struct</strong> rows — run <strong>Analyze Full</strong> on each holding to populate both. Hover for formulas. Developer JSON: <code>risk.strategies.structure</code>.</p>
-          <div class="portfolio-add-trading">
-            <div id="trading-suggested-panel" class="portfolio-suggested-panel hidden">
-              <h4>Suggested (risk-manager)</h4>
-              <div class="suggested-grid">
-                <div class="suggested-item"><span class="suggested-label">Buy zone</span><span id="trading-suggest-buy-zone" class="suggested-value">—</span></div>
-                <div class="suggested-item"><span class="suggested-label">Stop-loss</span><span id="trading-suggest-stop" class="suggested-value">—</span></div>
-                <div class="suggested-item"><span class="suggested-label">Target</span><span id="trading-suggest-target" class="suggested-value">—</span></div>
-                <div class="suggested-item"><span class="suggested-label">Position size</span><span id="trading-suggest-size" class="suggested-value">—</span></div>
-              </div>
-            </div>
-            <div class="portfolio-my-levels toolbar wrap">
-              <input type="search" class="pos-filter" data-purpose="trading" placeholder="Filter symbols…" autocomplete="off" spellcheck="false" aria-label="Filter trading symbols" />
-              <select class="pos-symbol" data-purpose="trading" aria-label="Symbol">
-                <option value="">Choose symbol…</option>
-              </select>
-              <input class="pos-date" data-purpose="trading" type="date" aria-label="Trade date" title="Trade date" />
-              <input class="pos-qty" data-purpose="trading" type="number" placeholder="Qty" />
-              <input class="pos-cost" data-purpose="trading" type="number" placeholder="Price" step="any" />
-              <input class="pos-notes" data-purpose="trading" type="text" placeholder="Notes (optional)" />
-              <input class="pos-stop" data-purpose="trading" type="number" placeholder="My stop-loss" step="any" />
-              <input class="pos-target" data-purpose="trading" type="number" placeholder="My target" step="any" />
-              <button type="button" class="add-position" data-purpose="trading">Add fill</button>
-            </div>
-            <p id="trading-suggest-status" class="muted trading-suggest-status"></p>
+        </section>
+
+        <section class="portfolio-book" data-book="trading">
+          <div class="portfolio-book-head">
+            <h3>Momentum</h3>
+            <div id="portfolio-trading-summary" class="meta-bar"></div>
           </div>
-          <div id="portfolio-trading-summary" class="meta-bar"></div>
           <div id="portfolio-trading-mirror" class="portfolio-mirror-banner-wrap"></div>
-          <div class="portfolio-trading-actions toolbar wrap">
-            <button type="button" id="sync-trading-portfolio" class="btn-sm hidden">Copy to momentum trading</button>
+          <nav class="book-view-tabs" role="tablist" data-book="trading">
+            <button type="button" class="book-view-tab active" data-view="holdings">Holdings</button>
+            <button type="button" class="book-view-tab" data-view="journal">Journal</button>
+            <button type="button" class="book-view-tab" data-view="charts">Charts</button>
+          </nav>
+          <div class="book-view-panel active" data-view="holdings">
+            <p class="muted momentum-trading-hint">Each level shows <strong>ATR</strong> and <strong>Struct</strong> rows — run <strong>Analyze Full</strong> on each holding to populate both. Hover for formulas. Developer JSON: <code>risk.strategies.structure</code>.</p>
+            <div class="portfolio-add-trading">
+              <div id="trading-suggested-panel" class="portfolio-suggested-panel hidden">
+                <h4>Suggested (risk-manager)</h4>
+                <div class="suggested-grid">
+                  <div class="suggested-item"><span class="suggested-label">Buy zone</span><span id="trading-suggest-buy-zone" class="suggested-value">—</span></div>
+                  <div class="suggested-item"><span class="suggested-label">Stop-loss</span><span id="trading-suggest-stop" class="suggested-value">—</span></div>
+                  <div class="suggested-item"><span class="suggested-label">Target</span><span id="trading-suggest-target" class="suggested-value">—</span></div>
+                  <div class="suggested-item"><span class="suggested-label">Position size</span><span id="trading-suggest-size" class="suggested-value">—</span></div>
+                </div>
+              </div>
+              <div class="portfolio-my-levels toolbar wrap">
+                <input type="search" class="pos-filter" data-purpose="trading" placeholder="Filter symbols…" autocomplete="off" spellcheck="false" aria-label="Filter trading symbols" />
+                <select class="pos-symbol" data-purpose="trading" aria-label="Symbol">
+                  <option value="">Choose symbol…</option>
+                </select>
+                <input class="pos-date" data-purpose="trading" type="date" aria-label="Trade date" title="Trade date" />
+                <input class="pos-qty" data-purpose="trading" type="number" placeholder="Qty" />
+                <input class="pos-cost" data-purpose="trading" type="number" placeholder="Price" step="any" />
+                <input class="pos-notes" data-purpose="trading" type="text" placeholder="Notes (optional)" />
+                <input class="pos-stop" data-purpose="trading" type="number" placeholder="My stop-loss" step="any" />
+                <input class="pos-target" data-purpose="trading" type="number" placeholder="My target" step="any" />
+                <button type="button" class="add-position" data-purpose="trading">Add fill</button>
+              </div>
+              <p id="trading-suggest-status" class="muted trading-suggest-status"></p>
+            </div>
+            <div class="portfolio-trading-actions toolbar wrap">
+              <button type="button" id="sync-trading-portfolio" class="btn-sm hidden">Copy to momentum</button>
+            </div>
+            <div class="table-wrap portfolio-table-wrap" id="portfolio-trading-table"></div>
           </div>
-          <div class="portfolio-panel-layout">
+          <div class="book-view-panel" data-view="journal">
+            <details class="closed-add">
+              <summary>+ Add closed trade</summary>
+              <div class="closed-add-form toolbar wrap" data-purpose="trading">
+                <input class="ct-trade-no" type="number" placeholder="Trade #" title="Trade # (optional)" />
+                <input class="ct-symbol" type="text" placeholder="Symbol" autocomplete="off" spellcheck="false" />
+                <input class="ct-strategy" type="text" placeholder="Strategy" />
+                <input class="ct-entry" type="date" title="Entry date" />
+                <input class="ct-exit" type="date" title="Exit date" />
+                <input class="ct-qty" type="number" placeholder="Qty" />
+                <input class="ct-buy" type="number" step="any" placeholder="Buy price" />
+                <input class="ct-avgcost" type="number" step="any" placeholder="Avg cost (comm.)" />
+                <input class="ct-sale" type="number" step="any" placeholder="Sale price" />
+                <input class="ct-avgsell" type="number" step="any" placeholder="Avg sell (comm.)" />
+                <input class="ct-context" type="text" placeholder="Market context" />
+                <input class="ct-comment" type="text" placeholder="Comment" />
+                <button type="button" class="add-closed-trade" data-purpose="trading">Add trade</button>
+              </div>
+            </details>
+            <div class="table-wrap portfolio-closed-wrap" id="portfolio-trading-closed"></div>
+          </div>
+          <div class="book-view-panel" data-view="charts">
             <div class="portfolio-charts">
               <div class="chart-box portfolio-chart-item">
                 <div class="portfolio-chart-canvas-wrap"><canvas id="sector-chart-trading"></canvas></div>
@@ -289,9 +353,9 @@
                 <div class="portfolio-chart-canvas-wrap"><canvas id="ticker-chart-trading"></canvas></div>
               </div>
             </div>
-            <div class="table-wrap portfolio-table-wrap" id="portfolio-trading-table"></div>
           </div>
-        </div>
+        </section>
+
       </div>
     </section>
 
@@ -311,7 +375,7 @@
           <div id="watchlist-investment"></div>
         </div>
         <div class="watchlist-panel">
-          <h3>Trading</h3>
+          <h3>Momentum</h3>
           <div class="watchlist-add">
             <input type="search" class="watch-filter" data-purpose="trading" placeholder="Filter symbols…" autocomplete="off" spellcheck="false" />
             <select id="watch-select-trading" class="watch-ticker-select" size="10" aria-label="Trading watchlist symbol">
@@ -322,6 +386,30 @@
           <div id="watchlist-trading"></div>
         </div>
       </div>
+    </section>
+
+    <section id="panel-setups" class="panel">
+      <div class="toolbar wrap">
+        <div>
+          <h2 class="page-heading">Today's setups</h2>
+          <span id="setups-meta" class="muted"></span>
+        </div>
+        <div>
+          <label class="muted" title="Keeps only tickers whose consolidated daily momentum verdict is BUY - the same verdict the ticker detail page shows"><input type="checkbox" id="setups-actionable-only" checked /> Consolidated BUY verdict only</label>
+          <button type="button" id="load-setups" class="btn-sm">Refresh</button>
+        </div>
+      </div>
+      <p class="muted" id="setups-disclaimer"></p>
+      <div id="setups-list"></div>
+      <div class="toolbar wrap" style="margin-top:1.5rem">
+        <div>
+          <h2 class="page-heading">Journal &amp; paper trading</h2>
+          <span class="muted">Tracked plans are re-checked against each day's bars: pending → filled → stopped / target. R = result in units of initial risk.</span>
+        </div>
+        <button type="button" id="load-journal" class="btn-sm">Refresh outcomes</button>
+      </div>
+      <div id="journal-stats"></div>
+      <div id="journal-list"></div>
     </section>
 
     <section id="panel-briefing" class="panel briefing-panel-wrap">
@@ -443,7 +531,7 @@
     <div class="modal-backdrop" data-close-modal="portfolio-fills"></div>
     <div class="modal-panel">
       <div class="modal-head">
-        <h3 id="portfolio-fills-title">Buy history</h3>
+        <h3 id="portfolio-fills-title">Fills (buy history)</h3>
         <button type="button" class="btn-sm modal-close" data-close-modal="portfolio-fills" aria-label="Close">×</button>
       </div>
       <div id="portfolio-fills-body" class="modal-body"></div>

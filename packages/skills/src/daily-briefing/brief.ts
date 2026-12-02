@@ -325,11 +325,51 @@ function riskSection(
   return [lines, items];
 }
 
+/** Summarize the closed-trade journal (realized P&L, win rate, recent exits). Silent when empty. */
+function realizedTradesSection(
+  closedTrades: Record<string, unknown>[],
+  realized: Record<string, unknown> | undefined,
+): [string[], Record<string, unknown>[]] {
+  const lines: string[] = [];
+  const items: Record<string, unknown>[] = [];
+  if (!closedTrades.length) return [lines, items];
+
+  const r = realized ?? {};
+  const pnl = typeof r.realizedPnl === 'number' ? r.realizedPnl : null;
+  const pnlPct = typeof r.realizedPnlPct === 'number' ? r.realizedPnlPct : null;
+  const winRate = typeof r.winRatePct === 'number' ? r.winRatePct : null;
+  const count = typeof r.count === 'number' ? r.count : closedTrades.length;
+  const money = (n: number) => `${n >= 0 ? '+' : '-'}৳${Math.round(Math.abs(n)).toLocaleString()}`;
+  lines.push(
+    `Realized: ${count} closed trade(s), ` +
+      `net ${pnl != null ? money(pnl) : 'n/a'}` +
+      `${pnlPct != null ? ` (${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%)` : ''}, ` +
+      `win rate ${winRate != null ? `${winRate.toFixed(0)}%` : 'n/a'}.`,
+  );
+
+  for (const t of closedTrades.slice(0, 5)) {
+    const sym = t.ticker ?? '?';
+    const gl = typeof t.gain_loss === 'number' ? t.gain_loss : null;
+    const pl = typeof t.pl_pct === 'number' ? t.pl_pct : null;
+    const days = typeof t.no_of_days === 'number' ? t.no_of_days : null;
+    const strat = t.strategy ? ` ${t.strategy}` : '';
+    lines.push(
+      `${sym}${strat}: exited ${t.exit_date ?? '?'} — ` +
+        `${gl != null ? money(gl) : 'n/a'}${pl != null ? ` (${pl >= 0 ? '+' : ''}${pl.toFixed(1)}%)` : ''}` +
+        `${days != null ? `, held ${days}d` : ''}.`,
+    );
+    items.push({ ticker: sym, gain_loss: gl, pl_pct: pl, no_of_days: days, purpose: t.purpose ?? null });
+  }
+  return [lines, items];
+}
+
 export function build(data: Record<string, unknown>): Record<string, unknown> {
   const asOf = data.as_of;
   const user = data.user;
   const portfolio = (data.portfolio as Record<string, unknown>) ?? {};
   const positions = (portfolio.positions as Record<string, unknown>[]) ?? [];
+  const closedTrades = (portfolio.closed_trades as Record<string, unknown>[]) ?? [];
+  const realized = portfolio.realized as Record<string, unknown> | undefined;
   const watch = (data.watchlist as Record<string, unknown>[]) ?? [];
   const calendar = (data.calendar as Record<string, unknown>[]) ?? [];
   const news = (data.overnight_news as Record<string, unknown>[]) ?? [];
@@ -344,6 +384,9 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
     ...watch.map((w) => w.ticker),
   ]);
 
+  const tradeSetups = (data.trade_setups as Record<string, unknown>[]) ?? [];
+  const journalAlerts = (data.journal_alerts as Record<string, unknown>[]) ?? [];
+
   const [regimeLine, regimeMeta] = regimeSection(macro);
   const [posLines, posItems] = positionsSection(positions);
   const [watchLines, watchItems] = watchlistSection(watch);
@@ -351,8 +394,9 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
   const [calLines, calItems] = calendarSection(calendar, asOf);
   const [newsLines, newsItems] = newsSection(news, known);
   const [riskLines, riskItems] = riskSection(positions, news, macro);
+  const [realizedLines, realizedItems] = realizedTradesSection(closedTrades, realized);
 
-  const allGroups = [[regimeLine], posLines, watchLines, calLines, newsLines, riskLines, signalLines];
+  const allGroups = [[regimeLine], posLines, watchLines, calLines, newsLines, riskLines, signalLines, realizedLines];
   let modifiedTotal = 0;
   const cleaned: string[][] = [];
   for (const g of allGroups) {
@@ -360,7 +404,7 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
     modifiedTotal += m;
     cleaned.push(cg);
   }
-  const [regimeC, posC, watchC, calC, newsC, riskC, signalC] = cleaned;
+  const [regimeC, posC, watchC, calC, newsC, riskC, signalC, realizedC] = cleaned;
   const regimeLineFinal = regimeC[0]!;
   if (modifiedTotal) flags.push('imperative_phrasing_rewritten');
 
@@ -402,6 +446,31 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
     md.push('## 7. Portfolio & watchlist signal summary');
     md.push(...signalC.map((x) => (x.startsWith('- ') || x.startsWith('**') || x === '' ? x : `- ${x}`)));
   }
+  if (realizedC.length) {
+    md.push('');
+    md.push('## 8. Realized trades (closed journal)');
+    md.push(...realizedC.map((x) => `- ${x}`));
+  }
+
+  const setupLines = tradeSetups.map((s) => {
+    const qty = s.quantity != null ? `, qty ${s.quantity}` : '';
+    return `${s.ticker} — ${s.strategy} ${String(s.direction).toUpperCase()} (${s.status}): entry ${s.entry}, stop ${s.stop_loss}, target ${s.take_profit_1}${qty}${s.rating ? `, grade ${s.rating}` : ''}`;
+  });
+  if (setupLines.length) {
+    md.push('');
+    md.push('## 9. Strategy trade setups (end-of-day signals)');
+    md.push(...setupLines.map((x) => `- ${x}`));
+    md.push('- Verify live prices before acting; signals are from the last daily bar.');
+  }
+
+  const alertLines = journalAlerts.map((a) =>
+    `${a.ticker} — ${a.strategy}: ${a.event}${a.price != null ? ` at ${a.price}` : ''}${a.r_multiple != null ? ` (${a.r_multiple}R)` : ''}`,
+  );
+  if (alertLines.length) {
+    md.push('');
+    md.push('## 10. Paper-trading journal alerts');
+    md.push(...alertLines.map((x) => `- ${x}`));
+  }
   md.push('');
 
   return {
@@ -418,6 +487,9 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
       overnight_news: { lines: newsC, items: newsItems },
       risk_items: { lines: riskC, items: riskItems },
       signal_summary: { lines: signalC, items: signalItems },
+      realized_trades: { lines: realizedC, items: realizedItems },
+      trade_setups: { lines: setupLines, items: tradeSetups },
+      journal_alerts: { lines: alertLines, items: journalAlerts },
     },
     item_counts: {
       positions: positions.length,
@@ -428,6 +500,9 @@ export function build(data: Record<string, unknown>): Record<string, unknown> {
       news: news.length,
       risk_items: riskItems.length,
       signal_summary: signalItems.length,
+      closed_trades: closedTrades.length,
+      trade_setups: tradeSetups.length,
+      journal_alerts: journalAlerts.length,
     },
     flags,
     disclaimer: getDisclaimer(),

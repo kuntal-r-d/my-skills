@@ -598,6 +598,12 @@ tr:hover td { background: rgba(59, 130, 246, 0.06); }
 }
 .badge.ok { background: rgba(34, 197, 94, 0.2); color: var(--green); }
 .badge.fail { background: rgba(239, 68, 68, 0.2); color: var(--red); }
+.badge.warn { background: rgba(234, 179, 8, 0.2); color: #eab308; }
+
+.setup-verdict-why {
+  margin: 0.35rem 0 0.6rem;
+  font-size: 0.85rem;
+}
 
 .footer {
   text-align: center;

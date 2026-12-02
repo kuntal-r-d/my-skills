@@ -27,8 +27,7 @@ import {
 import { mergeFundamentals, sanitizeOhlcv, sectorPeBenchmark, detectSectorFromHeadline, enrichFundamentals } from '@stock-buddy/core';
 import {
   DEFAULT_MACRO,
-  parseDseNewsHtml,
-  fetchText,
+  fetchDseCompanyDisclosures,
   fetchMarketNews,
   tagTickerInHeadline,
   createOhlcvRegistry,
@@ -41,6 +40,7 @@ import {
   type TickerRef,
 } from '@stock-buddy/scraper';
 import { tmpdir } from 'node:os';
+import { pickBestOhlcvCandidate } from './ohlcv-pick.js';
 import { join } from 'node:path';
 
 const scraper = new DSEScraper(join(process.env.INGEST_CACHE_DIR ?? tmpdir(), 'stock-buddy-ingest'));
@@ -287,13 +287,16 @@ export async function ingestOhlcv(db: Db, symbol: string, days = 365): Promise<n
       }
     }
 
-    for (const c of candidates) {
-      const { bars } = sanitizeOhlcv(c.rows);
-      if (bars.length > bestCount) {
-        bestCount = bars.length;
-        rows = bars;
-        source = c.source;
-      }
+    // Rank sanitized candidates (plus the best from earlier attempts) by: enough bars,
+    // most recent last bar, then most bars — see ohlcv-pick.ts. Picking purely by bar
+    // count let a fixed-size history that lags a day beat the fresher DSE feed.
+    const sanitized: Candidate[] = candidates.map((c) => ({ rows: sanitizeOhlcv(c.rows).bars, source: c.source }));
+    if (rows.length) sanitized.push({ rows, source });
+    const best = pickBestOhlcvCandidate(sanitized, minBars);
+    if (best) {
+      rows = best.rows;
+      source = best.source;
+      bestCount = best.rows.length;
     }
 
     if (bestCount >= minBars) break;
@@ -601,10 +604,10 @@ export async function ingestRetagNews(db: Db): Promise<number> {
   const updated = tickerTagged + sectorTagged;
   await recordIngestRun(db, {
     jobName: 'ingest_retag_news',
-    status: updated > 0 ? 'ok' : 'failed',
+    // Nothing left to tag is a successful no-op, not a failure.
+    status: 'ok',
     rowsUpserted: updated,
     source: 'multi',
-    errorMessage: updated > 0 ? undefined : 'No untagged news matched',
     startedAt: started,
   });
   return updated;
@@ -613,16 +616,15 @@ export async function ingestRetagNews(db: Db): Promise<number> {
 export async function ingestNews(db: Db, symbol: string): Promise<number> {
   const started = new Date();
   const ticker = await ensureTicker(db, symbol);
-  const html = await fetchText(`https://www.dsebd.org/displayCompany.php?name=${symbol}`);
-
-  const items = html ? parseDseNewsHtml(html) : [];
+  // Old dsebd.org displayCompany.php is retired (HTTP 410) — use the new site's disclosures feed.
+  const items = await fetchDseCompanyDisclosures(symbol).catch(() => []);
 
   if (items.length === 0) {
     await recordIngestRun(db, {
       jobName: 'ingest_news',
       tickerId: ticker.id,
       status: 'failed',
-      errorMessage: 'No DSE company news parsed',
+      errorMessage: 'No DSE company disclosures parsed',
       startedAt: started,
     });
     return 0;

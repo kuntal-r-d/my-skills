@@ -1,6 +1,7 @@
 import * as ind from '@stock-buddy/core';
 import { detectLivermorePivot } from '../momentum-shared/pivots.js';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
+import { buildSizedPlan, readAccount } from '../momentum-shared/trade-plan.js';
 
 const CATEGORY_WEIGHTS = {
   pivot: 0.35,
@@ -86,7 +87,36 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
       prior_pivot: pivotData.prior_pivot,
       add_levels: pivotData.add_levels,
       trail_stop: pivotData.trail_stop,
+      trade_plan: buildLivermorePlan(pivotData, px, data),
       formulas: { relative_volume: Math.round(relVol * 100) / 100 },
     },
+  });
+}
+
+function buildLivermorePlan(
+  pivotData: NonNullable<ReturnType<typeof detectLivermorePivot>>,
+  px: number,
+  data: Record<string, unknown>,
+) {
+  const stop = pivotData.trail_stop;
+  if (stop == null) return null;
+  const actionable = pivotData.crossed && pivotData.volume_confirmed;
+  const entry = actionable ? px : pivotData.pivot;
+  const risk = entry - stop;
+  if (risk <= 0) return null;
+
+  const tp2 = pivotData.prior_pivot != null && pivotData.prior_pivot > entry + risk ? pivotData.prior_pivot : null;
+  return buildSizedPlan({
+    strategy: 'livermore-pivot',
+    direction: 'buy',
+    status: actionable ? 'actionable' : 'watch',
+    entry,
+    stopLoss: stop,
+    takeProfit1: entry + 2 * risk,
+    takeProfit2: tp2,
+    account: readAccount(data),
+    notes: actionable
+      ? ['Pivot crossed on confirming volume. Add only at higher rungs (add_levels); never average down.']
+      : ['Pending: buy the pivot cross only with volume confirmation. Add levels are for pyramiding, not initial entry.'],
   });
 }

@@ -2,11 +2,12 @@ import type { SkillData, SkillResult } from './base-agent.js';
 import {
   CanSlimAgent,
   DarvasBoxAgent,
+  FailureTestReversalAgent,
   LivermorePivotAgent,
   MinerviniSepaAgent,
 } from './momentum-strategy-agent.js';
 
-const STRATEGY_KEYS = ['minervini_sepa', 'can_slim', 'darvas_box', 'livermore_pivot'] as const;
+const STRATEGY_KEYS = ['minervini_sepa', 'can_slim', 'darvas_box', 'livermore_pivot', 'failure_test_reversal'] as const;
 
 type StrategyKey = (typeof STRATEGY_KEYS)[number];
 
@@ -57,6 +58,7 @@ export class MomentumStrategiesCoordinator {
     can_slim: new CanSlimAgent(),
     darvas_box: new DarvasBoxAgent(),
     livermore_pivot: new LivermorePivotAgent(),
+    failure_test_reversal: new FailureTestReversalAgent(),
   };
 
   async analyze(
