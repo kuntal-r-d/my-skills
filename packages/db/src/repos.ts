@@ -25,7 +25,7 @@ import {
   predictionOutcomes,
 } from './schema.js';
 import { findUniqueNearMatch, isStubTicker } from './symbols.js';
-import { simulatePlanOutcome } from './plan-eval.js';
+import { paperScoreboard, simulatePlanOutcome, type ScoreboardMark } from './plan-eval.js';
 
 export async function getTickerBySymbolExact(db: Db, symbol: string) {
   const upper = symbol.toUpperCase();
@@ -1641,6 +1641,27 @@ export async function evaluateTrackedPlans(db: Db) {
     changed += 1;
   }
   return changed;
+}
+
+/**
+ * Paper-trade scoreboard over tracked plans: realized win rate / avg R on closed
+ * trades plus open trades marked to each ticker's latest close.
+ */
+export async function paperTradeScoreboard(db: Db, opts: { since?: string; paperOnly?: boolean } = {}) {
+  const plans = await listTrackedPlans(db);
+  const marks = new Map<string, ScoreboardMark>();
+  const tickerIds = [...new Set(plans.map((p) => p.tickerId))];
+  for (const tid of tickerIds) {
+    const [bar] = await db
+      .select({ close: ohlcvDaily.close, tradeDate: ohlcvDaily.tradeDate })
+      .from(ohlcvDaily)
+      .where(eq(ohlcvDaily.tickerId, tid))
+      .orderBy(desc(ohlcvDaily.tradeDate))
+      .limit(1);
+    const sym = plans.find((p) => p.tickerId === tid)?.symbol;
+    if (bar && sym) marks.set(sym, { close: Number(bar.close), date: String(bar.tradeDate).slice(0, 10) });
+  }
+  return paperScoreboard(plans, marks, { paperOnly: opts.paperOnly ?? true, since: opts.since });
 }
 
 /** Per-strategy paper-trading stats over closed tracked plans. */

@@ -133,3 +133,147 @@ export function simulatePlanOutcome(
   }
   return out;
 }
+
+/** A tracked plan row as the scoreboard needs it (DB row + ticker symbol). */
+export interface ScoreboardPlan {
+  id?: number;
+  symbol: string;
+  strategy: string;
+  status: string;
+  paper?: boolean | null;
+  signalDate: string;
+  entry: number;
+  stopLoss: number;
+  takeProfit1: number;
+  riskPerShare?: number | null;
+  quantity?: number | null;
+  filledDate?: string | null;
+  filledPrice?: number | null;
+  closedDate?: string | null;
+  closedPrice?: number | null;
+  rMultiple?: number | null;
+}
+
+export interface ScoreboardMark {
+  close: number;
+  date: string;
+}
+
+const CLOSED_STATUSES = new Set(['stopped', 'target1', 'target2']);
+
+function daysBetween(from: string, to: string): number {
+  return Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000));
+}
+
+/**
+ * Paper-trading scoreboard. Closed trades (stopped / target1 / target2) give the
+ * realized win rate and average R; open trades are marked to the latest close
+ * (unrealized R and BDT). P&L is gross of commission. Advisory (sell) and
+ * expired plans are counted but never scored.
+ */
+export function paperScoreboard(
+  plans: ScoreboardPlan[],
+  marks: Map<string, ScoreboardMark>,
+  opts: { paperOnly?: boolean; since?: string } = {},
+) {
+  const rows = plans.filter(
+    (p) => (!opts.paperOnly || p.paper !== false) && (!opts.since || p.signalDate >= opts.since),
+  );
+  const counts: Record<string, number> = {};
+  let wins = 0;
+  let closedN = 0;
+  let totalR = 0;
+  let realizedBdt = 0;
+  let unrealizedR = 0;
+  let unrealizedBdt = 0;
+  const byStrategy = new Map<string, { closed: number; wins: number; totalR: number; open: number; pending: number }>();
+  const trades = rows.map((p) => {
+    counts[p.status] = (counts[p.status] ?? 0) + 1;
+    const s = byStrategy.get(p.strategy) ?? { closed: 0, wins: 0, totalR: 0, open: 0, pending: 0 };
+    const qty = p.quantity ?? 0;
+    const fill = p.filledPrice ?? null;
+    const risk = p.riskPerShare && p.riskPerShare > 0 ? p.riskPerShare : fill != null ? fill - p.stopLoss : null;
+    const mark = marks.get(p.symbol) ?? null;
+    let r: number | null = null;
+    let pnl: number | null = null;
+    let exitOrMark: number | null = null;
+    let daysHeld: number | null = null;
+    if (CLOSED_STATUSES.has(p.status) && fill != null && p.closedPrice != null) {
+      exitOrMark = p.closedPrice;
+      r = p.rMultiple ?? (risk ? round2((p.closedPrice - fill) / risk) : null);
+      pnl = round2((p.closedPrice - fill) * qty);
+      daysHeld = p.filledDate && p.closedDate ? daysBetween(p.filledDate, p.closedDate) : null;
+      closedN += 1;
+      s.closed += 1;
+      if ((r ?? 0) > 0) {
+        wins += 1;
+        s.wins += 1;
+      }
+      totalR += r ?? 0;
+      s.totalR += r ?? 0;
+      realizedBdt += pnl;
+    } else if (p.status === 'open' && fill != null) {
+      s.open += 1;
+      if (mark) {
+        exitOrMark = mark.close;
+        r = risk ? round2((mark.close - fill) / risk) : null;
+        pnl = round2((mark.close - fill) * qty);
+        daysHeld = p.filledDate ? daysBetween(p.filledDate, mark.date) : null;
+        unrealizedR += r ?? 0;
+        unrealizedBdt += pnl;
+      }
+    } else if (p.status === 'pending') {
+      s.pending += 1;
+      exitOrMark = mark?.close ?? null;
+    }
+    byStrategy.set(p.strategy, s);
+    return {
+      id: p.id ?? null,
+      symbol: p.symbol,
+      strategy: p.strategy,
+      status: p.status,
+      signal_date: p.signalDate,
+      entry: p.entry,
+      stop: p.stopLoss,
+      target: p.takeProfit1,
+      quantity: p.quantity ?? null,
+      filled_date: p.filledDate ?? null,
+      filled_price: fill,
+      exit_or_mark: exitOrMark,
+      r_multiple: r,
+      pnl_bdt: pnl,
+      days_held: daysHeld,
+    };
+  });
+  return {
+    totals: {
+      tracked: rows.length,
+      pending: counts.pending ?? 0,
+      open: counts.open ?? 0,
+      closed: closedN,
+      expired: counts.expired ?? 0,
+      wins,
+      losses: closedN - wins,
+      win_rate: closedN ? Math.round((wins / closedN) * 1000) / 10 : null,
+      avg_r: closedN ? round2(totalR / closedN) : null,
+      total_r: round2(totalR),
+      realized_pnl_bdt: round2(realizedBdt),
+      open_unrealized_r: round2(unrealizedR),
+      open_unrealized_pnl_bdt: round2(unrealizedBdt),
+    },
+    by_strategy: Object.fromEntries(
+      [...byStrategy.entries()].map(([k, v]) => [
+        k,
+        {
+          closed: v.closed,
+          open: v.open,
+          pending: v.pending,
+          win_rate: v.closed ? Math.round((v.wins / v.closed) * 1000) / 10 : null,
+          avg_r: v.closed ? round2(v.totalR / v.closed) : null,
+        },
+      ]),
+    ),
+    trades,
+    note: 'Educational paper trading. P&L is gross of commission; fills use the conservative end-of-day model in plan-eval.ts.',
+  };
+}

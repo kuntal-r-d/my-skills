@@ -23,6 +23,7 @@ import {
   deleteTrackedPlan,
   evaluateTrackedPlans,
   trackedPlanStats,
+  paperTradeScoreboard,
   getNews,
   getOhlcv,
   getPortfolioPositions,
@@ -724,6 +725,15 @@ app.get('/api/journal', asyncHandler(async (_req, res) => {
     return Promise.all([listTrackedPlans(db), trackedPlanStats(db)]);
   });
   res.json({ plans, stats });
+}));
+
+app.get('/api/journal/scoreboard', asyncHandler(async (req, res) => {
+  const since = req.query.since ? String(req.query.since).slice(0, 10) : undefined;
+  const board = await withDb(async (db) => {
+    await evaluateTrackedPlans(db);
+    return paperTradeScoreboard(db, { since });
+  });
+  res.json(board);
 }));
 
 app.patch('/api/journal/:id', asyncHandler(async (req, res) => {

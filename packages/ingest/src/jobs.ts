@@ -731,6 +731,7 @@ export async function ingestDaily(
   analysis: Record<string, number>;
   symbols: string[];
   indexes: Record<string, number>;
+  paper_trades_updated: number;
 }> {
   const started = new Date();
   const runAnalysis = opts.analysis ?? true;
@@ -787,6 +788,16 @@ export async function ingestDaily(
     }
   }
 
+  // Paper-trading journal: re-simulate pending/open tracked plans against the
+  // bars just ingested (fills, stops, targets, expiry) so the scoreboard is current.
+  let paperTradesUpdated = 0;
+  try {
+    const { evaluateTrackedPlans } = await import('@stock-buddy/db');
+    paperTradesUpdated = await evaluateTrackedPlans(db);
+  } catch (err) {
+    console.warn('[ingest:daily] paper-trade evaluation failed:', err);
+  }
+
   try {
     const { maybeRefreshSectorInsightsOnDaily } = await import('./sector-insights-llm.js');
     await maybeRefreshSectorInsightsOnDaily(db);
@@ -801,7 +812,7 @@ export async function ingestDaily(
     startedAt: started,
   });
 
-  return { news_rows: newsRows, retagged_news: retagged, ohlcv, analysis, symbols, indexes };
+  return { news_rows: newsRows, retagged_news: retagged, ohlcv, analysis, symbols, indexes, paper_trades_updated: paperTradesUpdated };
 }
 
 /** REQ-012: record snapshot outcomes when future prices are available. */

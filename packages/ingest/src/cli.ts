@@ -119,6 +119,7 @@ async function main(): Promise<void> {
           } else {
             console.log('  analysis: skipped (--no-analysis)');
           }
+          console.log(`  paper trades: ${result.paper_trades_updated} status change(s) after evaluation`);
         }
         break;
       case 'indexes':

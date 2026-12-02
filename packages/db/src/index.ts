@@ -13,6 +13,14 @@ export { schema } from './client.js';
 export * from './schema.js';
 export * from './repos.js';
 export { findUniqueNearMatch, levenshtein } from './symbols.js';
-export { simulatePlanOutcome, type EvalBar, type PlanForEval, type PlanOutcome } from './plan-eval.js';
+export {
+  simulatePlanOutcome,
+  paperScoreboard,
+  type EvalBar,
+  type PlanForEval,
+  type PlanOutcome,
+  type ScoreboardPlan,
+  type ScoreboardMark,
+} from './plan-eval.js';
 export { SEED_TICKERS } from './seed-data.js';
 export { listImportantNews, type ImportantNewsRow, type NewsImportance } from './important-news.js';
