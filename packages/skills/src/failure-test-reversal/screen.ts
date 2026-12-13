@@ -1,4 +1,5 @@
 import * as ind from '@stock-buddy/core';
+import { DOWNTREND_NOTE, marketRegime } from '../momentum-shared/market-regime.js';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
 import { readAccount } from '../momentum-shared/trade-plan.js';
 import {
@@ -52,7 +53,13 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
     ? detectRsiDivergence(c, rsiSeries, signal.direction === 'short' ? 'bearish' : 'bullish')
     : detectRsiDivergence(c, rsiSeries, 'bearish') ?? detectRsiDivergence(c, rsiSeries, 'bullish');
 
+  const regime = marketRegime(data.market_index as ind.OhlcvBar[] | undefined);
   const plan = signal ? buildTradePlan(signal, levels, atrNow, readAccount(data), riskPct) : null;
+  if (plan && plan.direction === 'buy' && regime === 'downtrend' && plan.status === 'actionable') {
+    plan.status = 'watch';
+    plan.notes.push(DOWNTREND_NOTE);
+    flags.push('market_downtrend:no_new_longs');
+  }
 
   const nearestLevel = signal?.level ?? levels[0] ?? null;
   const strongLevel = nearestLevel != null && nearestLevel.touches >= 2;
@@ -122,6 +129,7 @@ export function screen(data: Record<string, unknown>): Record<string, unknown> {
       rsi: rsiNow != null ? Math.round(rsiNow * 10) / 10 : null,
       rsi_divergence: divergence,
       trade_plan: plan,
+      market_regime: regime,
       atr: atrNow != null ? Math.round(atrNow * 100) / 100 : null,
     },
   });

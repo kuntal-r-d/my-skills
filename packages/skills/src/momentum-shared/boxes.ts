@@ -18,12 +18,13 @@ export function detectDarvasBox(
   volumes: number[],
   lookback = 25,
 ): DarvasBox | null {
-  if (closes.length < lookback + 5) return null;
+  if (closes.length < lookback + 6) return null;
 
-  const hSlice = highs.slice(-lookback);
-  const lSlice = lows.slice(-lookback);
-  const cSlice = closes.slice(-lookback);
-  const vSlice = volumes.slice(-lookback);
+  // The box is built from the `lookback` bars BEFORE the current bar, so today's close can break
+  // out above it (a box that includes today's high can never be exceeded by today's close).
+  const hSlice = highs.slice(-lookback - 1, -1);
+  const lSlice = lows.slice(-lookback - 1, -1);
+  const vSlice = volumes.slice(-lookback - 1, -1);
 
   const boxHigh = Math.max(...hSlice);
   const boxLow = Math.min(...lSlice);
@@ -33,8 +34,8 @@ export function detectDarvasBox(
   const boxWidthPct = ((boxHigh - boxLow) / boxLow) * 100;
 
   const priorLen = Math.min(lookback, Math.floor(lookback / 2));
-  const priorHigh = Math.max(...highs.slice(-lookback - priorLen, -lookback));
-  const priorLow = Math.min(...lows.slice(-lookback - priorLen, -lookback));
+  const priorHigh = Math.max(...highs.slice(-lookback - 1 - priorLen, -lookback - 1));
+  const priorLow = Math.min(...lows.slice(-lookback - 1 - priorLen, -lookback - 1));
   const priorWidth = priorLow > 0 ? ((priorHigh - priorLow) / priorLow) * 100 : boxWidthPct;
   const tightening = boxWidthPct < priorWidth * 0.85;
   const contractionPct = priorWidth > 0 ? Math.round((1 - boxWidthPct / priorWidth) * 1000) / 10 : null;

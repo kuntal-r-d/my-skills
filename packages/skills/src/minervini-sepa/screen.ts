@@ -3,6 +3,7 @@ import { slopeRising } from '../momentum-shared/grading.js';
 import { buildChecklistOutput, CriterionCollector } from '../momentum-shared/criterion.js';
 import { detectVcp } from '../momentum-shared/vcp.js';
 import { buildSizedPlan, readAccount } from '../momentum-shared/trade-plan.js';
+import { DOWNTREND_NOTE, marketRegime } from '../momentum-shared/market-regime.js';
 
 const CATEGORY_WEIGHTS = {
   trend_template: 0.35,
@@ -153,22 +154,28 @@ function buildSepaPlan(
   if (!actionable && !forming) return null;
 
   const entry = actionable ? px : pivot * 1.002;
-  // Minervini: never risk more than 8%; tighter of 8% and 2.5x ATR.
-  const stop = Math.max(entry * 0.92, entry - 2.5 * atrV);
-  const risk = entry - stop;
-  if (risk <= 0) return null;
+  // Targets keep the classic sizing: 2R / 3R of the tighter of 8% and 2.5x ATR.
+  const baseStop = Math.max(entry * 0.92, entry - 2.5 * atrV);
+  const baseRisk = entry - baseStop;
+  if (baseRisk <= 0) return null;
+  // Backtest (Dec 2026): a 3x ATR stop beat both 8% and 2x ATR, so the stop sits 3x ATR below entry.
+  const stop = atrV > 0 ? entry - 3 * atrV : baseStop;
+  if (entry - stop <= 0) return null;
 
-  return buildSizedPlan({
+  const downtrend = marketRegime(data.market_index as ind.OhlcvBar[] | undefined) === 'downtrend';
+  const plan = buildSizedPlan({
     strategy: 'minervini-sepa',
     direction: 'buy',
-    status: actionable ? 'actionable' : 'watch',
+    status: actionable && !downtrend ? 'actionable' : 'watch',
     entry,
     stopLoss: stop,
-    takeProfit1: entry + 2 * risk,
-    takeProfit2: entry + 3 * risk,
+    takeProfit1: entry + 2 * baseRisk,
+    takeProfit2: entry + 3 * baseRisk,
     account: readAccount(data),
     notes: actionable
-      ? ['Price through the VCP pivot within the 5% buy zone. Sell into strength at 2-3R or trail under the 50-day MA.']
+      ? ['Price through the VCP pivot within the 5% buy zone. Stop 3x ATR below entry; sell into strength at the targets or trail under the 50-day MA.']
       : ['VCP forming under the pivot — buy only on the breakout through it, within 5% of the pivot.'],
   });
+  if (plan && actionable && downtrend) plan.notes.push(DOWNTREND_NOTE);
+  return plan;
 }

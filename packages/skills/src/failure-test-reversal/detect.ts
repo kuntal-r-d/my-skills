@@ -184,6 +184,11 @@ export function detectRsiDivergence(
   return null;
 }
 
+/** Longs: skip failure tests whose wick stop is closer than this fraction of entry (backtest rule). */
+export const MIN_WICK_PCT = 0.03;
+/** Longs: stop distance in ATRs below entry (backtest rule). */
+export const LONG_STOP_ATR = 2;
+
 /**
  * Pillar 4 — Risk Management. Stop beyond the failure-test extreme (plus an ATR
  * cushion), first target at 2R, second target at the opposite level. Position
@@ -221,9 +226,15 @@ export function buildTradePlan(
     });
   }
 
-  const stop = signal.extreme - cushion;
-  const riskPerShare = entry - stop;
-  if (riskPerShare <= 0) return null;
+  // Backtest (Dec 2026): the wick stop was too tight - 35% of stopped longs later hit target and
+  // commission ate ~0.25R. Skip wicks under 3% of entry; place the stop at 2x ATR below entry
+  // (wick stop only if ATR is unavailable); keep the first target at 2x the wick risk.
+  const wickStop = signal.extreme - cushion;
+  const wickRisk = entry - wickStop;
+  if (wickRisk <= 0) return null;
+  if (wickRisk / entry < MIN_WICK_PCT) return null;
+  const stop = atrValue != null && atrValue > 0 ? entry - LONG_STOP_ATR * atrValue : wickStop;
+  if (entry - stop <= 0) return null;
   const opposite = levels
     .filter((lv) => lv.kind === 'resistance' && lv.price > entry)
     .sort((a, b) => a.price - b.price)[0];
@@ -234,10 +245,10 @@ export function buildTradePlan(
     entryType: 'limit',
     entry,
     stopLoss: stop,
-    takeProfit1: entry + 2 * riskPerShare,
+    takeProfit1: entry + 2 * wickRisk,
     takeProfit2: opposite ? opposite.price : null,
     account,
     riskPctPerTrade,
-    notes: ['Failed break below support (spring) — buy at the trigger close; stop beyond the failure-test wick.'],
+    notes: ['Failed break below support (spring) — buy at the trigger close; stop 2x ATR below entry (backtest rule).'],
   });
 }
