@@ -2889,7 +2889,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
     {
       id: 'one-time',
       title: 'One-time setup (new machine)',
-      note: 'Only when installing Stock Buddy for the first time or resetting the database.',
+      note: 'Only when installing Investment Buddy for the first time or resetting the database.',
       commands: [
         {
           id: 'setup-build',
@@ -3271,7 +3271,7 @@ npm run ingest -- --ticker ${esc(sym)} --job news</pre>
 
   function macroClaudePrompt(sector, scope) {
     const label = sector ? `${sector} (${scope ?? 'Bangladesh + global'})` : 'cross-sector spending and macro themes';
-    return `Run sector_macro_insights for ${label}. Research Bangladesh and global drivers, cite sources, and save memo to Stock Buddy via upsert_research_memo.`;
+    return `Run sector_macro_insights for ${label}. Research Bangladesh and global drivers, cite sources, and save memo to Investment Buddy via upsert_research_memo.`;
   }
 
   /** Collect checklist labels still waiting on data (passed === null). */
@@ -3720,7 +3720,7 @@ Personal agent analysis for your own accounts. End-of-day data - confirm live qu
       <div class="daily-wrap">
         <div class="daily-header">
           <h2 class="daily-title">Daily upkeep</h2>
-          <p class="muted daily-intro">Commands to keep Stock Buddy data fresh. Run from the <strong>repo root</strong>. Ingest writes to PostgreSQL; dashboard and Analyze buttons only read from the database.</p>
+          <p class="muted daily-intro">Commands to keep Investment Buddy data fresh. Run from the <strong>repo root</strong>. Ingest writes to PostgreSQL; dashboard and Analyze buttons only read from the database.</p>
         </div>
         <div id="daily-status-banner" class="daily-status-banner muted">Loading recent ingest status…</div>
         ${quickHtml}

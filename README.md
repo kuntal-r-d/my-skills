@@ -1,4 +1,6 @@
-# Stock Buddy Skills Suite
+# Investment Buddy Skills Suite
+
+> The product is now called Investment Buddy. Its technical names are unchanged for now: the npm scope `@stock-buddy/*`, the MCP server `stock-buddy`, the `STOCK_BUDDY_*` environment variables, the `com.stockbuddy.*` LaunchAgents, the repository and the dashboard port.
 
 A comprehensive suite of AI-powered stock analysis tools for the Dhaka Stock Exchange (DSE), built on the MCP (Model Context Protocol) framework.
 

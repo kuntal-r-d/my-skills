@@ -1958,7 +1958,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 const server = app.listen(PORT, () => {
-  console.log(`Stock Buddy Dashboard → http://localhost:${PORT}`);
+  console.log(`Investment Buddy Dashboard → http://localhost:${PORT}`);
 });
 
 server.on('error', (err: NodeJS.ErrnoException) => {
