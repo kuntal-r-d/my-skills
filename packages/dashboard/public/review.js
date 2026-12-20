@@ -665,4 +665,5 @@
   });
 
   load();
+  I.storeStrip(load);
 })();

@@ -124,7 +124,7 @@ import { createInvestmentsRouter, openDashboardStore } from './investments.js';
 import { createLedgerRouter } from './ledger.js';
 import { createAlertsRouter } from './alerts.js';
 import { createRecordsRouter } from './records.js';
-import { defaultFinanceHome, loadOrCreateConfig } from '@stock-buddy/finance';
+import { DEFAULT_PACING, defaultFinanceHome, gmailCallsPerMinute, loadOrCreateConfig } from '@stock-buddy/finance';
 
 loadEnv();
 
@@ -145,7 +145,8 @@ app.use(
     client: finance.client,
     accountId: finance.config.connector?.accountId ?? null,
     publicDir,
-    callsPerMinute: finance.config.pacing?.callsPerMinute,
+    // What the Gmail sync may use: the budget less the slots it leaves to the Drive refresh.
+    callsPerMinute: gmailCallsPerMinute({ ...DEFAULT_PACING, ...finance.config.pacing }),
   }),
 );
 app.use(createRecordsRouter({ store: financeStore }));

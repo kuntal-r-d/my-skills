@@ -246,4 +246,5 @@
   });
 
   load();
+  I.storeStrip(load);
 })();

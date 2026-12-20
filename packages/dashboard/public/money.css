@@ -44,3 +44,9 @@
 .k-progress { height: 6px; background: var(--bg-muted); border-radius: var(--r-pill); overflow: hidden; margin-top: var(--sp-2); }
 .k-progress i { display: block; height: 100%; background: var(--accent); }
 .k-tabs-row { display: flex; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+
+/* Store strip: when the page's data last came up to date with Google Drive. */
+.k-store { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); color: var(--text-muted); font-size: var(--fs-13); margin: calc(-1 * var(--sp-2)) 0 var(--sp-4); }
+.k-store .k-store-text { margin-right: auto; }
+.k-store.is-offline .k-store-text { color: var(--caution-text); }
+.k-store [hidden] { display: none; }

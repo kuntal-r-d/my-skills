@@ -54,14 +54,22 @@ export interface InvestmentsOptions {
 /** Environment variable naming a round 1 holdings.json to import once. */
 export const IMPORT_HOLDINGS_ENV = 'IBUD_IMPORT_HOLDINGS';
 
+export interface DashboardStoreOptions {
+  /** Refresh from Drive now and every 5 minutes (default true). */
+  autoRefresh?: boolean;
+}
+
 /**
- * The dashboard's store and its connector client, from finance.config.json under `home`. When a round 1
- * holdings file is named (IBUD_IMPORT_HOLDINGS, else importHoldingsFrom in the
+ * The dashboard's store and its connector client, from finance.config.json under `home`. The store is
+ * local-first: every page answers from the local cache, writes go through the outbox, and Drive is
+ * refreshed in the background (at start, every 5 minutes, shortly after a write, and on request).
+ * When a round 1 holdings file is named (IBUD_IMPORT_HOLDINGS, else importHoldingsFrom in the
  * config) it is imported once, in the background. Logs counts, never amounts.
  */
-export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = process.env): OpenedStore {
-  const opened = openFinanceStore({ home, env });
+export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = process.env, options: DashboardStoreOptions = {}): OpenedStore {
+  const opened = openFinanceStore({ home, env, localFirst: true });
   const { store, config } = opened;
+  if (options.autoRefresh !== false) store.startAutoRefresh();
   const legacy = env[IMPORT_HOLDINGS_ENV]?.trim() || config.importHoldingsFrom;
   if (legacy) {
     importLegacyHoldings(store, resolve(home, legacy))
@@ -132,7 +140,7 @@ function present(s: HoldingSummary, keys: Map<CashFlow, string> = new Map()) {
   };
 }
 
-function presentSync(sync: SyncStatus) {
+export function presentSync(sync: SyncStatus) {
   return {
     backend: sync.backend,
     deviceId: sync.deviceId,
@@ -140,6 +148,13 @@ function presentSync(sync: SyncStatus) {
     offline: sync.offline,
     lastError: sync.lastError,
     lastSyncAt: sync.lastSyncAt,
+    localFirst: sync.localFirst,
+    refreshing: sync.refreshing,
+    /** When the page's data last came up to date with the store (local-first stores). */
+    syncedAt: sync.lastRefreshAt,
+    lastFullRefreshAt: sync.lastFullRefreshAt,
+    dataVersion: sync.dataVersion,
+    remoteVersion: sync.remoteVersion,
   };
 }
 
@@ -310,8 +325,27 @@ export function createInvestmentsRouter(options: InvestmentsOptions): Router {
   router.post(
     '/api/finance/sync',
     handle(async (_req, res) => {
+      if (store.isLocalFirst()) {
+        // Never wait for Drive: start (or join) the background refresh, which uploads the outbox first.
+        void store.refresh();
+        res.status(202).json({ uploaded: null, ...presentSync(store.syncStatus()) });
+        return;
+      }
       const { uploaded } = await store.flushOutbox();
       res.json({ uploaded, ...presentSync(store.syncStatus()) });
+    }),
+  );
+
+  router.post(
+    '/api/finance/refresh',
+    handle(async (req, res) => {
+      const full = (req.body ?? {}).full === true;
+      if (!store.isLocalFirst()) {
+        res.status(409).json({ error: 'this store reads the backend on every request; there is nothing to refresh' });
+        return;
+      }
+      void store.refresh({ full });
+      res.status(202).json(presentSync(store.syncStatus()));
     }),
   );
 

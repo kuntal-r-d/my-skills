@@ -478,4 +478,5 @@
   });
 
   load();
+  I.storeStrip(load);
 })();

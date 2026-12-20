@@ -96,6 +96,91 @@
     box.hidden = parts.length === 0;
   }
 
+  function hhmm(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return DASH;
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function editing() {
+    var a = document.activeElement;
+    if (!a || a === document.body) return false;
+    return a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || a.isContentEditable;
+  }
+
+  /**
+   * The store strip under the page heading: when the page's data last came up
+   * to date with Google Drive, whether a refresh is running, changes waiting to
+   * upload, and Refresh / Full refresh. Pages answer from the local cache, so
+   * this is the only place Drive's state shows. When a refresh brings another
+   * device's data, `onNewData` runs (or, while a field is being edited, a
+   * "New data" button waits for a click).
+   */
+  function storeStrip(onNewData) {
+    var head = document.querySelector('main .k-page-head');
+    if (!head || document.getElementById('ibud-store')) return;
+    var text = el('span', { className: 'k-store-text' });
+    var fresh = el('button', { type: 'button', className: 'k-btn k-btn-ghost k-btn-sm', text: 'New data: reload', hidden: true });
+    var refresh = el('button', { type: 'button', className: 'k-btn k-btn-ghost k-btn-sm', text: 'Refresh from Drive' });
+    var full = el('button', { type: 'button', className: 'k-btn k-btn-ghost k-btn-sm', text: 'Full refresh', title: 'Walk every folder in Drive, not only this month and last' });
+    var box = el('p', { className: 'k-store', id: 'ibud-store', role: 'status' }, [text, fresh, refresh, full]);
+    head.parentNode.insertBefore(box, head.nextSibling);
+    var seen = null;
+    var timer = null;
+
+    function render(s) {
+      var where = s.backend === 'connector' ? 'Google Drive' : 'the store';
+      var parts = [];
+      box.classList.toggle('is-offline', !!s.offline);
+      if (s.refreshing) parts.push('Syncing with ' + where + '...');
+      else if (s.offline) parts.push('Offline, showing saved data' + (s.syncedAt ? ' (last synced ' + hhmm(s.syncedAt) + ')' : ''));
+      else if (s.syncedAt) parts.push('Synced at ' + hhmm(s.syncedAt));
+      else parts.push('Not synced with ' + where + ' yet');
+      if (s.waiting) parts.push(s.waiting + (s.waiting === 1 ? ' change' : ' changes') + ' waiting to upload');
+      text.textContent = parts.join(' · ');
+      if (s.lastError) box.setAttribute('title', s.lastError);
+      else box.removeAttribute('title');
+      refresh.disabled = !!s.refreshing;
+      full.disabled = !!s.refreshing;
+    }
+
+    function newData() {
+      fresh.hidden = true;
+      if (typeof onNewData === 'function') onNewData();
+    }
+
+    function poll() {
+      clearTimeout(timer);
+      api('GET', '/api/finance/sync')
+        .then(function (s) {
+          render(s);
+          if (seen !== null && s.remoteVersion !== seen) {
+            if (editing()) fresh.hidden = false;
+            else newData();
+          }
+          seen = s.remoteVersion;
+          timer = setTimeout(poll, s.refreshing ? 2000 : 10000);
+        })
+        .catch(function () {
+          text.textContent = 'Could not reach the dashboard';
+          timer = setTimeout(poll, 10000);
+        });
+    }
+
+    function ask(body) {
+      refresh.disabled = true;
+      full.disabled = true;
+      api('POST', '/api/finance/refresh', body).then(render).catch(function () {}).then(function () {
+        timer = setTimeout(poll, 1000);
+      });
+    }
+
+    fresh.addEventListener('click', newData);
+    refresh.addEventListener('click', function () { ask({}); });
+    full.addEventListener('click', function () { ask({ full: true }); });
+    poll();
+  }
+
   window.IBUD = {
     DASH: DASH,
     el: el,
@@ -109,5 +194,6 @@
     showError: showError,
     periodLabel: periodLabel,
     syncNote: syncNote,
+    storeStrip: storeStrip,
   };
 })();

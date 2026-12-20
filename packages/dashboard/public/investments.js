@@ -435,4 +435,5 @@
 
   document.getElementById('inv-refresh').addEventListener('click', load);
   load();
+  I.storeStrip(load);
 })();

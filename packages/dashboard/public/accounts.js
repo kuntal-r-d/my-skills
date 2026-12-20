@@ -254,4 +254,5 @@
   document.getElementById('acc-add').addEventListener('click', openAdd);
 
   load();
+  I.storeStrip(load);
 })();
