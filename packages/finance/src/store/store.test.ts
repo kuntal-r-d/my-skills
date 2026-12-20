@@ -313,7 +313,7 @@ describe('FinanceStore', () => {
         continue;
       }
       expect(fake.pathOf(parent).startsWith('Investment Buddy')).toBe(true);
-      expect(parent === root.id || fake.pathOf(parent).startsWith('Investment Buddy/')).toBe(true);
+      expect(fake.get(parent)?.id === root.id || fake.pathOf(parent).startsWith('Investment Buddy/')).toBe(true);
     }
     // One root folder only, found by the second device rather than created again.
     expect([...fake.files.values()].filter((f) => f.name === 'Investment Buddy')).toHaveLength(1);
@@ -411,7 +411,7 @@ describe('local config and holdings on the store', () => {
     await store.append([put('acc-1')]);
     const config = loadOrCreateConfig(home);
     expect(config.connector?.accountId).toBe('acct-demo');
-    expect(fake.files.get(config.connector!.rootFolderId!)?.name).toBe('Investment Buddy');
+    expect(fake.get(config.connector!.rootFolderId!)?.name).toBe('Investment Buddy');
   });
 
   it('an offline-opened store only queues, for the dashboard to upload', async () => {

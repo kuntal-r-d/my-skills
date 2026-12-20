@@ -3,18 +3,30 @@
  * Plugs into the real connector client as its `fetch`, so the client's
  * pacing, backoff, loopback and token handling run unchanged in tests.
  * Not exported from the package entry; tests import it directly.
+ *
+ * Ids behave like the real connector's (see drive-ids.ts): files are stored by
+ * a Drive-style native id; results carry the account-qualified `id`
+ * (`<accountId>:google:drive:<nativeId>`), create_folder and upload_file also
+ * `nativeId`, list_files `folderId` and `parentId` (native) but no `nativeId`.
+ * The write tools and fetch_file_text accept either form; list_files' `folder`
+ * accepts only the native id and answers a qualified one with NOT_FOUND
+ * folder_not_found, as connector-mcp does.
  */
 
 import type { FetchLike } from './client.js';
 
 export interface FakeFile {
+  /** The native (Drive) id. */
   id: string;
   name: string;
+  /** The parent's native id. */
   parentId: string | null;
   isFolder: boolean;
   mimeType: string;
   content: string | null;
 }
+
+const QUALIFIED_MARKER = ':google:drive:';
 
 export interface FakeCall {
   tool: string;
@@ -48,10 +60,29 @@ export class FakeConnector {
     this.failures = [];
   }
 
-  /** Path of a file from the drive root, for assertions. */
+  /** The account-qualified id of a native id, as the real connector builds it. */
+  qualified(nativeId: string, accountId = this.accounts[0].id): string {
+    return `${accountId}${QUALIFIED_MARKER}${nativeId.replaceAll('%', '%25').replaceAll(':', '%3A')}`;
+  }
+
+  /** A file by either id form (the qualified one must name a known account). */
+  get(id: string): FakeFile | undefined {
+    const native = this.toNative(id);
+    return native === null ? undefined : this.files.get(native);
+  }
+
+  /** The native id behind either form, or null for a qualified id of an unknown account. */
+  private toNative(id: string): string | null {
+    const at = id.indexOf(QUALIFIED_MARKER);
+    if (at < 0) return id;
+    if (!this.accounts.some((a) => a.id === id.slice(0, at))) return null;
+    return id.slice(at + QUALIFIED_MARKER.length).replaceAll('%3A', ':').replaceAll('%25', '%');
+  }
+
+  /** Path of a file from the drive root, for assertions. Either id form. */
   pathOf(id: string): string {
     const parts: string[] = [];
-    let current = this.files.get(id);
+    let current = this.get(id);
     while (current) {
       parts.unshift(current.name);
       current = current.parentId ? this.files.get(current.parentId) : undefined;
@@ -68,7 +99,8 @@ export class FakeConnector {
   }
 
   private add(file: Omit<FakeFile, 'id'>): FakeFile {
-    const created = { ...file, id: `f${String(this.nextId++).padStart(5, '0')}` };
+    // Drive-style native ids: letters and digits, no colon.
+    const created = { ...file, id: `1FaKe${String(this.nextId++).padStart(5, '0')}xYz` };
     this.files.set(created.id, created);
     return created;
   }
@@ -84,10 +116,12 @@ export class FakeConnector {
     return f;
   }
 
-  private present(f: FakeFile) {
+  /** A list_files entry: qualified id, native folderId and parentId, no nativeId. */
+  private present(f: FakeFile, accountId: string) {
     return {
-      id: f.id,
+      id: this.qualified(f.id, accountId),
       name: f.name,
+      folderId: f.parentId,
       isFolder: f.isFolder,
       mimeType: f.mimeType,
       parentId: f.parentId,
@@ -129,6 +163,17 @@ export class FakeConnector {
         return this.respond(200, { ok: true, tool, result: { accounts: this.accounts } });
       case 'list_files': {
         const folder = args.folder as string | undefined;
+        // Like Drive behind connector-mcp: the folder filter is a Drive file id, looked up as given.
+        if (folder !== undefined && !this.files.get(folder)?.isFolder) {
+          return this.respond(404, {
+            ok: false,
+            tool,
+            error: 'provider_error',
+            errorType: 'NOT_FOUND',
+            code: 'provider_error',
+            message: 'folder_not_found: no folder with this id exists',
+          });
+        }
         const name = (args.name as string | undefined)?.toLowerCase();
         const type = args.type as string | undefined;
         let matches = [...this.files.values()].filter(
@@ -145,11 +190,18 @@ export class FakeConnector {
         return this.respond(200, {
           ok: true,
           tool,
-          result: { accountId: args.accountId, provider: 'google', files: page.map((f) => this.present(f)), errors: [], total: page.length, nextPageToken: next },
+          result: {
+            accountId: args.accountId,
+            provider: 'google',
+            files: page.map((f) => this.present(f, String(args.accountId))),
+            errors: [],
+            total: page.length,
+            nextPageToken: next,
+          },
         });
       }
       case 'fetch_file_text': {
-        const f = this.files.get(String(args.fileId));
+        const f = this.get(String(args.fileId));
         if (!f) return this.respond(404, { ok: false, tool, error: 'not_found', errorType: 'NOT_FOUND', message: 'no such file' });
         const max = Number(args.maxLength ?? 50_000);
         const text = f.content ?? '';
@@ -157,7 +209,7 @@ export class FakeConnector {
           ok: true,
           tool,
           result: {
-            ...this.present(f),
+            ...this.present(f, String(args.accountId)),
             extractedText: text.slice(0, max),
             textExtractionStatus: 'SUCCESS',
             textExtractionReason: null,
@@ -167,16 +219,39 @@ export class FakeConnector {
           },
         });
       }
-      case 'create_folder': {
-        const parentId = (args.parentFolderId as string | undefined) ?? null;
-        const f = this.add({ name: String(args.name), parentId, isFolder: true, mimeType: 'application/vnd.google-apps.folder', content: null });
-        return this.respond(200, { ok: true, tool, result: { accountId: args.accountId, provider: 'google_drive', id: f.id, nativeId: f.id, name: f.name, parentId } });
-      }
+      case 'create_folder':
       case 'upload_file': {
-        const parentId = (args.parentFolderId as string | undefined) ?? null;
-        const content = Buffer.from(String(args.content), 'base64').toString('utf8');
-        const f = this.add({ name: String(args.filename), parentId, isFolder: false, mimeType: String(args.mimeType), content });
-        return this.respond(200, { ok: true, tool, result: { accountId: args.accountId, provider: 'google_drive', id: f.id, nativeId: f.id, name: f.name, parentId } });
+        // Either id form names the parent; an unknown one is NOT_FOUND.
+        let parentId: string | null = null;
+        if (args.parentFolderId !== undefined) {
+          const parent = this.get(String(args.parentFolderId));
+          if (!parent?.isFolder) {
+            return this.respond(404, { ok: false, tool, error: 'provider_error', errorType: 'NOT_FOUND', message: 'the parent folder was not found' });
+          }
+          parentId = parent.id;
+        }
+        const f =
+          tool === 'create_folder'
+            ? this.add({ name: String(args.name), parentId, isFolder: true, mimeType: 'application/vnd.google-apps.folder', content: null })
+            : this.add({
+                name: String(args.filename),
+                parentId,
+                isFolder: false,
+                mimeType: String(args.mimeType),
+                content: Buffer.from(String(args.content), 'base64').toString('utf8'),
+              });
+        return this.respond(200, {
+          ok: true,
+          tool,
+          result: {
+            accountId: args.accountId,
+            provider: 'google_drive',
+            id: this.qualified(f.id, String(args.accountId)),
+            nativeId: f.id,
+            name: f.name,
+            parentId,
+          },
+        });
       }
       default:
         return this.respond(404, { ok: false, tool, error: 'unknown_tool', errorType: 'NOT_FOUND', message: `No tool named '${tool}'` });
