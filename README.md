@@ -6,6 +6,8 @@
 
 > Bank alert emails (BRAC Bank, Standard Chartered account and card, Mutual Trust Bank account and card, City Bank Citytouch and account alerts, Eastern Bank card) become transactions through the `/review` page: "Sync from Gmail" reads them through connector-mcp's read-only `search_mail`, and each row waits for review until you accept or skip it. The same job runs from the terminal with `npm run finance:sync-alerts -w @stock-buddy/finance -- [--since YYYY-MM-DD]`. Only the parsed fields and the Gmail message id are stored, never an email body; code, PIN, verification and promotional mails are skipped on their subject.
 
+> Any past period can be read again with "Fetch a period" on `/review` (From and To, quick picks, the senders you tick, optionally bringing back rows you skipped or deleted), or `npm run finance:sync-alerts -w @stock-buddy/finance -- --from YYYY-MM-DD [--to YYYY-MM-DD] [--sender <id>]... [--include-skipped]`. It shows the number of 7-day windows and a rough time first, can be cancelled between windows, counts messages it already has, and never moves the regular sync's place back. Every money record (transaction, transfer, account, category, rule, holding with its deposits, payouts and valuations, review row) can be added, edited inline or in a drawer, bulk edited, deleted and undone within 10 seconds, restored from "Recently deleted", and shows its own history; all of it is stored as finance store events, so undo and restore are new events, never rewrites.
+
 A comprehensive suite of AI-powered stock analysis tools for the Dhaka Stock Exchange (DSE), built on the MCP (Model Context Protocol) framework.
 
 ## 🚀 Quick Start
