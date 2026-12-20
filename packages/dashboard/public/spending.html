@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spending - Investment Buddy</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    media="print"
+    onload="this.media = 'all'"
+    href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap"
+  />
+  <noscript>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap"
+    />
+  </noscript>
+  <link rel="stylesheet" href="/investments.css" />
+  <link rel="stylesheet" href="/ledger.css" />
+</head>
+<body>
+  <nav class="k-nav" aria-label="Main navigation">
+    <div class="wrap k-nav-inner">
+      <a class="k-brand" href="/">Investment Buddy</a>
+      <div class="k-nav-links">
+        <a href="/">Markets</a>
+        <a href="/investments">Investments</a>
+        <a href="/transactions">Transactions</a>
+        <a href="/accounts">Accounts</a>
+        <a href="/spending" aria-current="page">Spending</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <header class="k-page-head">
+      <div>
+        <span class="k-tag">Where the money goes</span>
+        <h1>Spending</h1>
+        <p class="k-muted">Income, expenses and what changed. Tracking only: no limits, no warnings. Transfers between your own accounts are left out.</p>
+      </div>
+    </header>
+
+    <p class="k-sync" id="sp-sync" role="status" hidden></p>
+    <p class="k-fd-err" id="sp-error" role="alert" hidden></p>
+
+    <div class="k-period">
+      <div class="k-pills" role="group" aria-label="Period" id="sp-kinds">
+        <button type="button" data-kind="day" aria-pressed="false">Day</button>
+        <button type="button" data-kind="week" aria-pressed="false">Week</button>
+        <button type="button" data-kind="month" aria-pressed="true">Month</button>
+        <button type="button" data-kind="year" aria-pressed="false">Year</button>
+      </div>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-prev">Previous</button>
+      <span class="k-period-label" id="sp-label" aria-live="polite"></span>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-next">Next</button>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-today">Today</button>
+    </div>
+
+    <p class="empty k-card" id="sp-empty" hidden>No transactions yet. Add some on the Transactions page and this view fills in.</p>
+
+    <section class="k-tiles" id="sp-tiles" aria-label="Totals"></section>
+
+    <section class="k-card" aria-label="Bars">
+      <h2 id="sp-bars-title">By day</h2>
+      <div class="k-legend"><span><i style="background: var(--done-border)"></i>Income</span><span><i style="background: var(--accent)"></i>Expenses</span></div>
+      <div class="k-bars" id="sp-bars"></div>
+      <div class="k-bar-labels" id="sp-bar-labels"></div>
+    </section>
+
+    <section class="k-card" aria-label="Biggest changes">
+      <h2>Biggest changes</h2>
+      <p class="k-muted" id="sp-changes-note"></p>
+      <div class="k-grid-2">
+        <div><h3 class="k-sub">Categories</h3><ul class="k-list" id="sp-changes-cats"></ul></div>
+        <div><h3 class="k-sub">Payees</h3><ul class="k-list" id="sp-changes-payees"></ul></div>
+      </div>
+    </section>
+
+    <div class="k-grid-2 k-section-gap">
+      <section class="k-card" aria-label="Expenses by category">
+        <h2>Expenses by category</h2>
+        <table class="k-table k-plain">
+          <thead><tr><th scope="col">Category</th><th scope="col" class="num">Amount</th><th scope="col">Share</th><th scope="col" class="num">Previous</th><th scope="col" class="num">Change</th></tr></thead>
+          <tbody id="sp-expense-rows"></tbody>
+        </table>
+      </section>
+      <section class="k-card" aria-label="Top payees">
+        <h2>Top payees</h2>
+        <table class="k-table k-plain">
+          <thead><tr><th scope="col">Payee</th><th scope="col" class="num">Times</th><th scope="col" class="num">Amount</th></tr></thead>
+          <tbody id="sp-payee-rows"></tbody>
+        </table>
+      </section>
+    </div>
+
+    <section class="k-card" aria-label="Income by category">
+      <h2>Income by category</h2>
+      <table class="k-table k-plain">
+        <thead><tr><th scope="col">Category</th><th scope="col" class="num">Amount</th><th scope="col">Share</th><th scope="col" class="num">Previous</th><th scope="col" class="num">Change</th></tr></thead>
+        <tbody id="sp-income-rows"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/ledger-common.js"></script>
+  <script src="/spending.js"></script>
+</body>
+</html>

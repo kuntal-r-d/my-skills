@@ -9,11 +9,14 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { join, resolve } from 'node:path';
 import {
+  accountBalances,
   confirmHolding,
   formatMoney,
   holdingsOf,
   importLegacyHoldings,
+  ledgerOf,
   minorToDecimal,
+  netWorthOf,
   openFinanceStore,
   parseMoney,
   putHoldings,
@@ -70,7 +73,7 @@ export function dhakaToday(now: Date = new Date()): string {
   }).format(now);
 }
 
-function money(minor: Minor | null): { minor: Minor | null; decimal: string | null; display: string | null } {
+export function money(minor: Minor | null): { minor: Minor | null; decimal: string | null; display: string | null } {
   if (minor === null) return { minor: null, decimal: null, display: null };
   return { minor, decimal: minorToDecimal(minor), display: formatMoney(minor) };
 }
@@ -123,10 +126,25 @@ function presentSync(sync: SyncStatus) {
   };
 }
 
-export async function investmentsPayload(store: FinanceStore) {
+export async function investmentsPayload(store: FinanceStore, today: string = dhakaToday()) {
   const read = await store.readAll();
   const { holdings, totals } = summarizeHoldings(holdingsOf(read));
+  const balances = accountBalances(ledgerOf(read).ledger, today);
+  const worth = netWorthOf(
+    balances,
+    { valueMinor: totals.valueMinor, count: holdings.length, unconfirmedCount: totals.unconfirmedCount },
+    today,
+  );
   return {
+    netWorth: {
+      asOf: worth.asOf,
+      accounts: money(worth.accountsMinor),
+      holdings: money(worth.holdingsMinor),
+      total: money(worth.totalMinor),
+      accountCount: worth.accountCount,
+      holdingCount: worth.holdingCount,
+      unconfirmedHoldings: worth.unconfirmedHoldings,
+    },
     holdings: holdings.map(present),
     totals: {
       invested: money(totals.investedMinor),
@@ -144,9 +162,9 @@ function badRequest(res: Response, message: string): void {
   res.status(400).json({ error: message });
 }
 
-type AsyncHandler = (req: Request, res: Response) => Promise<void>;
+export type AsyncHandler = (req: Request, res: Response) => Promise<void>;
 
-function handle(fn: AsyncHandler) {
+export function handle(fn: AsyncHandler) {
   return (req: Request, res: Response, next: NextFunction) => {
     fn(req, res).catch(next);
   };
@@ -164,7 +182,7 @@ export function createInvestmentsRouter(options: InvestmentsOptions): Router {
   router.get(
     '/api/investments',
     handle(async (_req, res) => {
-      res.json(await investmentsPayload(store));
+      res.json(await investmentsPayload(store, today()));
     }),
   );
 
@@ -190,7 +208,7 @@ export function createInvestmentsRouter(options: InvestmentsOptions): Router {
         return;
       }
       await putHoldings(store, [confirmHolding(holding, { units, priceMinor, asOf })]);
-      res.json(await investmentsPayload(store));
+      res.json(await investmentsPayload(store, today()));
     }),
   );
 

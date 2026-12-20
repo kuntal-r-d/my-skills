@@ -74,6 +74,28 @@
     });
   }
 
+  function renderNetWorth(nw) {
+    var box = document.getElementById('inv-networth');
+    box.textContent = '';
+    if (!nw) { box.hidden = true; return; }
+    box.hidden = false;
+    box.appendChild(el('h2', { text: 'Net worth ' }, [el('span', { className: 'k-holding-sub', text: 'as of ' + niceDate(nw.asOf) })]));
+    box.appendChild(el('div', { className: 'k-detail-grid' }, [
+      fact('Net worth', moneyText(nw.total)),
+      fact('Account balances (' + nw.accountCount + ')', moneyText(nw.accounts)),
+      fact('Holdings value (' + nw.holdingCount + ')', moneyText(nw.holdings)),
+    ]));
+    if (nw.unconfirmedHoldings) {
+      box.appendChild(el('p', {
+        className: 'k-note',
+        text: nw.unconfirmedHoldings + (nw.unconfirmedHoldings === 1 ? ' holding is' : ' holdings are') + ' unconfirmed and counted at cost.',
+      }));
+    }
+    if (!nw.accountCount) {
+      box.appendChild(el('p', { className: 'k-holding-sub' }, ['No accounts yet. ', el('a', { href: '/accounts', text: 'Add your accounts' }), ' to include their balances.']));
+    }
+  }
+
   function renderRows(holdings) {
     var body = document.getElementById('inv-rows');
     body.textContent = '';
@@ -245,6 +267,7 @@
     state.data = data;
     renderSync(data.sync);
     document.getElementById('inv-empty').hidden = data.holdings.length > 0;
+    renderNetWorth(data.netWorth);
     renderTiles(data.totals);
     renderRows(data.holdings);
     renderTotal(data.totals, data.holdings.length);

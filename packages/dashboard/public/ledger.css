@@ -1,0 +1,67 @@
+/* Investment Buddy ledger pages: additions to investments.css (Koden tokens). */
+
+.k-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3); margin-bottom: var(--sp-4); }
+.k-toolbar label,
+.k-form label { display: flex; flex-direction: column; gap: 4px; color: var(--text-muted); font-size: var(--fs-13); }
+.k-toolbar input,
+.k-toolbar select,
+.k-form select,
+.k-form textarea {
+  background: var(--bg-muted);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  color: var(--text-primary);
+  padding: 8px 10px;
+  font-size: var(--fs-14);
+  font-family: inherit;
+  min-width: 120px;
+}
+.k-toolbar input[type='search'] { min-width: 200px; }
+.k-form textarea { min-width: 260px; min-height: 38px; }
+.k-form .k-wide { flex: 1 1 260px; }
+.k-form .k-wide input { width: 100%; }
+.k-form-actions { display: flex; gap: var(--sp-2); align-items: center; }
+.k-btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+.k-btn-danger { background: transparent; color: var(--ember-300); border: 1px solid var(--ember-500); }
+.k-btn-danger:hover { background: var(--accent-soft); color: var(--ember-300); }
+.k-btn-sm { padding: 4px 12px; font-size: var(--fs-13); }
+
+.k-pills { display: inline-flex; background: var(--bg-muted); border: 1px solid var(--border-default); border-radius: var(--r-pill); padding: 3px; gap: 2px; }
+.k-pills button { background: transparent; border: 0; color: var(--text-secondary); border-radius: var(--r-pill); padding: 6px 14px; font-size: var(--fs-14); font-weight: 600; }
+.k-pills button[aria-pressed='true'] { background: var(--accent); color: var(--accent-contrast); }
+.k-period { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-5); }
+.k-period-label { font-family: var(--font-serif); font-size: var(--fs-20); font-weight: 600; min-width: 200px; text-align: center; }
+
+.k-table.k-plain tbody tr { cursor: default; }
+.k-table td.k-actions { text-align: right; white-space: nowrap; }
+.k-table td.k-check,
+.k-table th.k-check { width: 32px; }
+.k-sub { color: var(--text-muted); font-size: var(--fs-13); }
+.k-chip.is-income { border-color: var(--done-border); color: var(--done-text); }
+.k-chip.is-expense { border-color: var(--ember-500); color: var(--ember-300); }
+.k-chip.is-transfer { border-color: var(--border-strong); color: var(--text-secondary); }
+
+.k-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); padding: var(--sp-3) var(--sp-4); background: var(--accent-soft); border-radius: var(--r-md); }
+.k-bulk[hidden] { display: none; }
+
+.k-share { display: flex; align-items: center; gap: var(--sp-2); min-width: 140px; }
+.k-share-bar { flex: 1; height: 6px; background: var(--bg-muted); border-radius: var(--r-pill); overflow: hidden; }
+.k-share-bar i { display: block; height: 100%; background: var(--accent); }
+
+.k-bars { display: flex; align-items: flex-end; gap: 3px; height: 160px; padding-top: var(--sp-3); }
+.k-bar { flex: 1 1 0; display: flex; align-items: flex-end; justify-content: center; gap: 1px; height: 100%; min-width: 6px; position: relative; }
+.k-bar i { display: block; width: 45%; min-height: 0; border-radius: 3px 3px 0 0; }
+.k-bar i.in { background: var(--done-border); }
+.k-bar i.out { background: var(--accent); }
+.k-bar-labels { display: flex; gap: 3px; color: var(--text-muted); font-size: var(--fs-12); margin-top: 4px; }
+.k-bar-labels span { flex: 1 1 0; text-align: center; min-width: 6px; overflow: hidden; white-space: nowrap; }
+.k-legend { display: flex; gap: var(--sp-4); color: var(--text-muted); font-size: var(--fs-13); }
+.k-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+
+.k-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--sp-6); }
+.k-grid-2 > .k-card { margin-bottom: 0; }
+.k-section-gap { margin-bottom: var(--sp-6); }
+.k-list { list-style: none; margin: 0; padding: 0; }
+.k-list li { display: flex; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--fs-14); }
+.k-list li:last-child { border-bottom: 0; }
+.k-ok { color: var(--done-text); font-size: var(--fs-13); }

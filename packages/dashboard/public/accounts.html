@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Accounts - Investment Buddy</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    media="print"
+    onload="this.media = 'all'"
+    href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap"
+  />
+  <noscript>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;500&display=swap"
+    />
+  </noscript>
+  <link rel="stylesheet" href="/investments.css" />
+  <link rel="stylesheet" href="/ledger.css" />
+</head>
+<body>
+  <nav class="k-nav" aria-label="Main navigation">
+    <div class="wrap k-nav-inner">
+      <a class="k-brand" href="/">Investment Buddy</a>
+      <div class="k-nav-links">
+        <a href="/">Markets</a>
+        <a href="/investments">Investments</a>
+        <a href="/transactions">Transactions</a>
+        <a href="/accounts" aria-current="page">Accounts</a>
+        <a href="/spending">Spending</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="wrap">
+    <header class="k-page-head">
+      <div>
+        <span class="k-tag">Ledger</span>
+        <h1>Accounts</h1>
+        <p class="k-muted">Balances are the opening balance plus every transaction since its date. Only the last four digits of a number are kept.</p>
+      </div>
+      <button type="button" class="k-btn" id="acc-add">Add account</button>
+    </header>
+
+    <p class="k-sync" id="acc-sync" role="status" hidden></p>
+    <p class="k-fd-err" id="acc-error" role="alert" hidden></p>
+
+    <section class="k-card" id="acc-editor" hidden aria-label="Account form"></section>
+
+    <section class="k-card" aria-label="Accounts">
+      <h2>Balances <span class="k-sub" id="acc-asof"></span></h2>
+      <table class="k-table k-plain">
+        <thead>
+          <tr>
+            <th scope="col">Account</th>
+            <th scope="col">Kind</th>
+            <th scope="col">Opening</th>
+            <th scope="col" class="num">Money in</th>
+            <th scope="col" class="num">Money out</th>
+            <th scope="col" class="num">Balance</th>
+            <th scope="col"><span class="k-sub">Edit</span></th>
+          </tr>
+        </thead>
+        <tbody id="acc-rows"></tbody>
+        <tfoot id="acc-total"></tfoot>
+      </table>
+      <p class="empty" id="acc-empty" hidden>No accounts yet. Add your bank, card, bKash or cash first.</p>
+    </section>
+
+    <section class="k-card" aria-label="Categories">
+      <h2>Categories</h2>
+      <p class="k-muted" id="cat-note"></p>
+      <form class="k-form" id="cat-form" aria-label="Add a category">
+        <label>Name <input name="name" required autocomplete="off" /></label>
+        <label>Kind
+          <select name="kind">
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+            <option value="transfer">Transfer</option>
+          </select>
+        </label>
+        <label>Inside <select name="parentId"></select></label>
+        <button type="submit" class="k-btn">Add category</button>
+      </form>
+      <div class="k-grid-2" id="cat-lists"></div>
+    </section>
+  </main>
+
+  <script src="/ledger-common.js"></script>
+  <script src="/accounts.js"></script>
+</body>
+</html>
