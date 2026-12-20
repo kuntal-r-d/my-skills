@@ -6,7 +6,8 @@
  */
 
 import { sumMinor, type Minor } from '../money.js';
-import { isTransfer, signedAmount, type Account, type Category, type Transaction } from './model.js';
+import { LedgerInputError, isCalendarDate, isTransfer, signedAmount, type Account, type Category, type Transaction } from './model.js';
+import { addDays, addMonths } from '../holdings.js';
 import { datesOf, inPeriod, periodOf, shiftPeriod, SATURDAY, type Period, type PeriodKind } from './periods.js';
 
 export interface Ledger {
@@ -132,6 +133,81 @@ export function transactionsIn(transactions: readonly Transaction[], period: { s
   return transactions.filter((t) => inPeriod(t.date, period));
 }
 
+/** A From and To chosen by hand, inclusive. */
+export interface CustomPeriod {
+  kind: 'custom';
+  start: string;
+  end: string;
+}
+
+export type ReportPeriod = Period | CustomPeriod;
+
+/** Longest custom range accepted (about ten years). */
+export const MAX_RANGE_DAYS = 3700;
+
+export function rangeDays(p: { start: string; end: string }): number {
+  return Math.round((Date.parse(`${p.end}T00:00:00Z`) - Date.parse(`${p.start}T00:00:00Z`)) / 86_400_000) + 1;
+}
+
+export function customPeriod(start: string, end: string): CustomPeriod {
+  if (!isCalendarDate(start) || !isCalendarDate(end)) throw new LedgerInputError('from and to must be dates, YYYY-MM-DD');
+  if (start > end) throw new LedgerInputError('from must not be after to');
+  if (rangeDays({ start, end }) > MAX_RANGE_DAYS) throw new LedgerInputError('choose a range of at most ten years');
+  return { kind: 'custom', start, end };
+}
+
+/** The range of the same length `steps` lengths away (negative is earlier). */
+export function shiftCustom(p: CustomPeriod, steps: number): CustomPeriod {
+  const n = rangeDays(p);
+  return { kind: 'custom', start: addDays(p.start, n * steps), end: addDays(p.end, n * steps) };
+}
+
+export const TRANSACTION_FILTER_KINDS = ['income', 'expense', 'transfer'] as const;
+
+export interface TransactionFilter {
+  from?: string | null;
+  to?: string | null;
+  accountId?: string | null;
+  /** A category id, or UNCATEGORISED_ID. */
+  categoryId?: string | null;
+  kind?: string | null;
+  source?: string | null;
+  /** Case-insensitive text in payee, note, tags, category or account name. */
+  q?: string | null;
+}
+
+/** The transactions a list or report shows for a filter; every page filters the same way. */
+export function filterTransactions(ledger: Ledger, f: TransactionFilter): Transaction[] {
+  const cats = byId(ledger.categories);
+  const accountNames = new Map(ledger.accounts.map((a) => [a.id, a.name.toLowerCase()]));
+  const q = (f.q ?? '').trim().toLowerCase();
+  const label = (id: string | null) => {
+    const c = id ? cats.get(id) : undefined;
+    if (!c) return '';
+    const parent = c.parentId ? cats.get(c.parentId) : undefined;
+    return parent ? `${parent.name} / ${c.name}` : c.name;
+  };
+  return ledger.transactions.filter((t) => {
+    if (f.from && t.date < f.from) return false;
+    if (f.to && t.date > f.to) return false;
+    if (f.accountId && t.accountId !== f.accountId) return false;
+    if (f.categoryId) {
+      if (f.categoryId === UNCATEGORISED_ID ? t.categoryId && cats.has(t.categoryId) : t.categoryId !== f.categoryId) return false;
+    }
+    if (f.source && t.source !== f.source) return false;
+    if (f.kind) {
+      const b = bucketOf(t, cats);
+      const kind = b === 'transferIn' || b === 'transferOut' ? 'transfer' : b;
+      if (kind !== f.kind) return false;
+    }
+    if (q) {
+      const hay = [t.payee, t.note, t.tags.join(' '), label(t.categoryId), accountNames.get(t.accountId) ?? ''].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Changes
 // ---------------------------------------------------------------------------
@@ -192,9 +268,9 @@ export interface GrowthLine {
 }
 
 export interface SpendingReport {
-  period: Period;
-  previous: Period;
-  next: Period;
+  period: ReportPeriod;
+  previous: ReportPeriod;
+  next: ReportPeriod;
   weekStartsOn: number;
   totals: Totals;
   previousTotals: Totals;
@@ -202,7 +278,7 @@ export interface SpendingReport {
   incomeCategories: CategoryLine[];
   topPayees: PayeeLine[];
   series: { unit: 'day' | 'month'; points: SeriesPoint[] };
-  biggestChanges: { lookback: number; periods: Period[]; categories: GrowthLine[]; payees: GrowthLine[] };
+  biggestChanges: { lookback: number; periods: ReportPeriod[]; categories: GrowthLine[]; payees: GrowthLine[] };
 }
 
 function payeeKey(payee: string): string {
@@ -305,11 +381,18 @@ function growthLines(
     .map((x) => x.line);
 }
 
-function seriesOf(period: Period, transactions: readonly Transaction[], cats: ReadonlyMap<string, Category>): SpendingReport['series'] {
-  const unit = period.kind === 'year' ? 'month' : 'day';
-  const keys = unit === 'month'
-    ? Array.from({ length: 12 }, (_, i) => `${period.start.slice(0, 4)}-${String(i + 1).padStart(2, '0')}`)
-    : datesOf(period);
+/** Longest custom range shown by day; longer ones are shown by month. */
+export const MAX_DAILY_SERIES_DAYS = 62;
+
+function monthsOf(start: string, end: string): string[] {
+  const out: string[] = [];
+  for (let m = `${start.slice(0, 7)}-01`; m.slice(0, 7) <= end.slice(0, 7); m = addMonths(m, 1)) out.push(m.slice(0, 7));
+  return out;
+}
+
+function seriesOf(period: ReportPeriod, transactions: readonly Transaction[], cats: ReadonlyMap<string, Category>): SpendingReport['series'] {
+  const unit = period.kind === 'year' || (period.kind === 'custom' && rangeDays(period) > MAX_DAILY_SERIES_DAYS) ? 'month' : 'day';
+  const keys = unit === 'month' ? monthsOf(period.start, period.end) : datesOf(period);
   const points = new Map<string, SeriesPoint>(keys.map((key) => [key, { key, incomeMinor: 0, expenseMinor: 0 }]));
   for (const tx of transactions) {
     const point = points.get(unit === 'month' ? tx.date.slice(0, 7) : tx.date);
@@ -326,11 +409,25 @@ function seriesOf(period: Period, transactions: readonly Transaction[], cats: Re
  * `anchor`. Deterministic for a given ledger: every list has a total order.
  */
 export function spendingReport(ledger: Ledger, kind: PeriodKind, anchor: string, weekStartsOn: number = SATURDAY): SpendingReport {
+  const period = periodOf(kind, anchor, weekStartsOn);
+  return reportFor(ledger, period, (steps) => shiftPeriod(period, steps, weekStartsOn), weekStartsOn);
+}
+
+/**
+ * The same report for any From and To: the previous period, the next one
+ * and the "biggest changes" baseline are ranges of the same length, just
+ * before (or after) it.
+ */
+export function spendingReportRange(ledger: Ledger, start: string, end: string, weekStartsOn: number = SATURDAY): SpendingReport {
+  const period = customPeriod(start, end);
+  return reportFor(ledger, period, (steps) => shiftCustom(period, steps), weekStartsOn);
+}
+
+function reportFor(ledger: Ledger, period: ReportPeriod, shift: (steps: number) => ReportPeriod, weekStartsOn: number): SpendingReport {
   const cats = byId(ledger.categories);
   const all = unique(ledger.transactions);
-  const period = periodOf(kind, anchor, weekStartsOn);
-  const previous = shiftPeriod(period, -1, weekStartsOn);
-  const next = shiftPeriod(period, 1, weekStartsOn);
+  const previous = shift(-1);
+  const next = shift(1);
   const current = transactionsIn(all, period);
   const before = transactionsIn(all, previous);
 
@@ -338,7 +435,7 @@ export function spendingReport(ledger: Ledger, kind: PeriodKind, anchor: string,
   const now = sumsOf(current, cats);
   const prev = sumsOf(before, cats);
 
-  const history = Array.from({ length: CHANGE_LOOKBACK }, (_, i) => shiftPeriod(period, -(i + 1), weekStartsOn));
+  const history = Array.from({ length: CHANGE_LOOKBACK }, (_, i) => shift(-(i + 1)));
   const historySums = history.map((p) => sumsOf(transactionsIn(all, p), cats));
   const labelOfPayee = (key: string) => {
     const tx = now.payeeLabels.get(key) ?? historySums.map((h) => h.payeeLabels.get(key)).find(Boolean);

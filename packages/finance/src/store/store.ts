@@ -330,6 +330,7 @@ export class FinanceStore implements FinanceStoreApi {
       entity: e.entity,
       op: e.op,
       payload: structuredClone(e.payload),
+      ...(typeof e.actionId === 'string' && e.actionId ? { actionId: e.actionId } : {}),
     }));
     const chunks = encodeSegments(events, this.maxSegmentBytes);
     const names = chunks.map(() => {

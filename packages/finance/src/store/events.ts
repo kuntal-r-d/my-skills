@@ -39,6 +39,11 @@ export interface FinanceEvent {
   entity: EntityKind;
   op: EventOp;
   payload: EventPayload;
+  /**
+   * Groups the events of one user action (an edit, a bulk change, an undo),
+   * so the action can be undone as a whole. Optional: older events have none.
+   */
+  actionId?: string;
 }
 
 /** What a caller hands to `append`: the store fills in id, ts, deviceId and schemaVersion. */
@@ -46,6 +51,7 @@ export interface NewEvent {
   entity: EntityKind;
   op: EventOp;
   payload: EventPayload;
+  actionId?: string;
 }
 
 export function isEntityKind(value: unknown): value is EntityKind {
@@ -71,6 +77,7 @@ export function eventShapeProblem(value: unknown): string | null {
   const p = e.payload as Record<string, unknown> | null;
   if (!p || typeof p !== 'object' || Array.isArray(p)) return 'payload is not an object';
   if (typeof p.id !== 'string' || p.id === '') return 'payload has no id';
+  if (e.actionId !== undefined && (typeof e.actionId !== 'string' || e.actionId === '')) return 'actionId is not text';
   return null;
 }
 

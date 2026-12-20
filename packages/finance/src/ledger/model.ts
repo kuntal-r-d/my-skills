@@ -37,6 +37,8 @@ export interface Account {
   openingBalanceMinor: Minor;
   openingDate: string;
   currency: 'BDT';
+  /** Hidden from pickers but kept in balances and reports; set when an account with history is retired. */
+  archived?: boolean;
 }
 
 export interface Category {

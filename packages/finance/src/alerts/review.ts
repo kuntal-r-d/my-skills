@@ -9,7 +9,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import type { Minor } from '../money.js';
+import { formatMoney, type Minor } from '../money.js';
 import {
   LedgerInputError,
   TRANSFER_CATEGORY_ID,
@@ -551,4 +551,160 @@ export async function deleteRule(store: FinanceStoreApi, id: string): Promise<vo
   const read = await store.readAll();
   if (!read.state.rule.has(id)) throw new LedgerInputError(`no rule with id ${id}`, 404);
   await store.append([{ entity: 'rule', op: 'delete', payload: { id } }]);
+}
+
+export async function updateRule(store: FinanceStoreApi, id: string, input: { contains?: unknown; field?: unknown; categoryId?: unknown }): Promise<Rule> {
+  const read = await store.readAll();
+  if (!read.state.rule.has(id)) throw new LedgerInputError(`no rule with id ${id}`, 404);
+  const view = ledgerOf(read);
+  const rule = buildRule(input, view.ledger.categories, id);
+  await store.append([...seedCategories(view), put('rule', rule)]);
+  return rule;
+}
+
+// ---------------------------------------------------------------------------
+// Review rows both ways
+// ---------------------------------------------------------------------------
+
+function itemsOf(read: ReadResult): Map<string, ReviewItem> {
+  return new Map(entitiesOf<ReviewItem>(read.state, 'reviewItem').map((i) => [i.id, i]));
+}
+
+/** The live transactions an accepted row booked: by id, by transferId, and by its sourceRef. */
+function bookedBy(item: ReviewItem, transactions: readonly Transaction[]): Transaction[] {
+  const ids = new Set(item.transactionIds);
+  const out = transactions.filter(
+    (t) => ids.has(t.id) || (t.source === 'alert' && t.sourceRef !== null && (t.sourceRef === item.sourceRef || t.sourceRef.startsWith(`${item.sourceRef}#`))),
+  );
+  const transfers = new Set(out.map((t) => t.transferId).filter(Boolean));
+  for (const t of transactions) if (t.transferId && transfers.has(t.transferId) && !out.includes(t)) out.push(t);
+  return out;
+}
+
+/**
+ * Sends accepted rows back to review: the transactions they booked are
+ * deleted (tombstones, so an undo brings them back) and each row waits in
+ * the queue again. One append.
+ */
+export async function sendBackToReview(store: FinanceStoreApi, ids: readonly string[]): Promise<{ rows: number; transactions: number }> {
+  if (!Array.isArray(ids) || !ids.length) throw new LedgerInputError('choose at least one row');
+  const read = await store.readAll();
+  const items = itemsOf(read);
+  const transactions = entitiesOf<Transaction>(read.state, 'transaction');
+  const events: NewEvent[] = [];
+  const gone = new Set<string>();
+  for (const id of new Set(ids)) {
+    const item = items.get(id);
+    if (!item || item.status !== 'accepted') throw new LedgerInputError(`no accepted review row with id ${id}`, 404);
+    for (const t of bookedBy(item, transactions)) gone.add(t.id);
+    events.push(put('reviewItem', { ...item, status: 'pending', decidedAt: null, transactionIds: [] }));
+  }
+  await store.append([...[...gone].map((id) => ({ entity: 'transaction' as const, op: 'delete' as const, payload: { id } })), ...events]);
+  return { rows: events.length, transactions: gone.size };
+}
+
+/** Brings skipped rows (and dismissed warnings) back to the queue. */
+export async function restoreSkipped(store: FinanceStoreApi, ids: readonly string[]): Promise<number> {
+  if (!Array.isArray(ids) || !ids.length) throw new LedgerInputError('choose at least one row');
+  const read = await store.readAll();
+  const items = itemsOf(read);
+  const events: NewEvent[] = [];
+  for (const id of new Set(ids)) {
+    const item = items.get(id);
+    if (!item || item.status !== 'skipped') throw new LedgerInputError(`no skipped review row with id ${id}`, 404);
+    events.push(put('reviewItem', { ...item, status: item.parsed ? 'pending' : 'warning', decidedAt: null }));
+  }
+  await store.append(events);
+  return events.length;
+}
+
+/** Rows already decided, newest decision first: what "Accepted" and "Skipped" on the review page list. */
+export function decidedItems(read: ReadResult, status: 'accepted' | 'skipped', limit = 500): ReviewItem[] {
+  return entitiesOf<ReviewItem>(read.state, 'reviewItem')
+    .filter((i) => i.status === status)
+    .sort((a, b) => ((a.decidedAt ?? '') < (b.decidedAt ?? '') ? 1 : (a.decidedAt ?? '') > (b.decidedAt ?? '') ? -1 : a.id < b.id ? -1 : 1))
+    .slice(0, limit);
+}
+
+export interface SplitPart {
+  amount?: unknown;
+  categoryId?: unknown;
+  payee?: unknown;
+  note?: unknown;
+}
+
+/**
+ * Books one alert as several transactions (a purchase and its fee, say).
+ * The parts must add up to the alert's amount exactly, else the save is
+ * refused with the difference. A pending row is accepted by it; an accepted
+ * row has its transactions replaced. One append.
+ */
+export async function splitItem(
+  store: FinanceStoreApi,
+  id: string,
+  parts: readonly SplitPart[],
+  edit: ItemEdit = {},
+  now: () => Date = () => new Date(),
+): Promise<{ transactions: number }> {
+  if (!Array.isArray(parts) || parts.length < 2) throw new LedgerInputError('a split needs at least two parts');
+  if (parts.length > 20) throw new LedgerInputError('at most 20 parts');
+  const read = await store.readAll();
+  const queue = queueOf(read);
+  const item0 = itemsOf(read).get(id);
+  if (!item0 || (item0.status !== 'pending' && item0.status !== 'accepted')) throw new LedgerInputError(`no pending or accepted review row with id ${id}`, 404);
+  const { view } = queue;
+  const row = queue.rows.find((r) => r.item.id === id);
+  const item = applyEdit(item0, edit, view);
+  const where = `${item.date ?? 'undated'} ${item.payee || INSTITUTION_LABELS[item.institution]}`;
+  const booked = item0.status === 'accepted' ? bookedBy(item0, view.ledger.transactions) : [];
+  const accountId = item.accountId ?? row?.match.accountId ?? booked[0]?.accountId ?? null;
+  if (!accountId) throw new LedgerInputError(`${where}: choose or create the account first`);
+  if (item.amountMinor === null) throw new LedgerInputError(`${where}: enter the amount in BDT first`);
+  if (!item.date || !item.direction) throw new LedgerInputError(`${where}: the row has no date or direction`);
+  const cats = view.ledger.categories;
+  const built = parts.map((p, i) => {
+    const amountMinor = amountInput(p.amount, `part ${i + 1} amount`);
+    let categoryId: string | null = null;
+    if (p.categoryId !== undefined && p.categoryId !== null && p.categoryId !== '') {
+      if (typeof p.categoryId !== 'string' || !cats.some((c) => c.id === p.categoryId)) throw new LedgerInputError(`part ${i + 1}: category does not exist`);
+      categoryId = p.categoryId;
+    }
+    const category = categoryId ? cats.find((c) => c.id === categoryId) : undefined;
+    try {
+      checkCategoryFits(category, item.direction!, category?.kind === 'transfer');
+    } catch (err) {
+      throw new LedgerInputError(`part ${i + 1}: ${(err as Error).message}`);
+    }
+    return { amountMinor, categoryId, payee: str(p.payee, 'payee', 120) || item.payee, note: str(p.note, 'note', 500) };
+  });
+  const total = built.reduce((s, p) => s + p.amountMinor, 0);
+  if (total !== item.amountMinor) {
+    const diff = item.amountMinor - total;
+    throw new LedgerInputError(
+      `the parts add up to ${formatMoney(total)} but the alert is ${formatMoney(item.amountMinor)}: ${diff > 0 ? `${formatMoney(diff)} still to place` : `${formatMoney(-diff)} too much`}`,
+    );
+  }
+  const txs: Transaction[] = built.map((p, i) => ({
+    id: newId('tx'),
+    date: item.date!,
+    time: item.time,
+    accountId,
+    amountMinor: p.amountMinor,
+    direction: item.direction!,
+    categoryId: p.categoryId,
+    payee: p.payee,
+    note: p.note,
+    channel: item.parsed?.channel ?? null,
+    transferId: null,
+    source: 'alert',
+    sourceRef: i === 0 ? item.sourceRef : `${item.sourceRef}#part-${i + 1}`,
+    tags: [],
+  }));
+  await store.append([
+    ...seedCategories(view),
+    ...booked.map((t) => ({ entity: 'transaction' as const, op: 'delete' as const, payload: { id: t.id } })),
+    ...txs.map((t) => put('transaction', t)),
+    put('reviewItem', { ...item, accountId, status: 'accepted', decidedAt: nowIso(now), transactionIds: txs.map((t) => t.id) }),
+  ]);
+  return { transactions: txs.length };
 }

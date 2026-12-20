@@ -19,6 +19,7 @@ import {
   buildTransaction,
   buildTransfer,
   checkCategoryFits,
+  TRANSFER_CATEGORY_ID,
   type Account,
   type AccountInput,
   type Category,
@@ -90,8 +91,12 @@ export async function updateAccount(store: FinanceStoreApi, id: string, input: A
   const view = await readLedger(store);
   const current = view.ledger.accounts.find((a) => a.id === id) as (Account & { alertKeys?: string[] }) | undefined;
   if (!current) throw notFound('account', id);
-  // Alert numbers mapped to this account on the review screen stay with it.
-  const account = { ...buildAccount(input, id), ...(current.alertKeys?.length ? { alertKeys: current.alertKeys } : {}) };
+  // Alert numbers mapped to this account on the review screen stay with it, and so does an archive.
+  const account = {
+    ...buildAccount(input, id),
+    ...(current.alertKeys?.length ? { alertKeys: current.alertKeys } : {}),
+    ...(current.archived ? { archived: true } : {}),
+  };
   await write(store, view, [put('account', account)]);
   return account;
 }
@@ -100,8 +105,39 @@ export async function deleteAccount(store: FinanceStoreApi, id: string): Promise
   const view = await readLedger(store);
   if (!view.ledger.accounts.some((a) => a.id === id)) throw notFound('account', id);
   const used = view.ledger.transactions.filter((t) => t.accountId === id).length;
-  if (used) throw new LedgerInputError(`${used} transactions use this account; move or delete them first`, 409);
+  if (used) throw new LedgerInputError(`${used} transactions use this account; move them to another account or archive it`, 409);
   await write(store, view, [del('account', id)]);
+}
+
+/** Archives an account (hidden from pickers, kept in balances and reports), or brings it back. */
+export async function archiveAccount(store: FinanceStoreApi, id: string, archived: boolean): Promise<Account> {
+  const view = await readLedger(store);
+  const current = view.ledger.accounts.find((a) => a.id === id);
+  if (!current) throw notFound('account', id);
+  const { archived: _was, ...rest } = current;
+  const account: Account = archived ? { ...rest, archived: true } : rest;
+  await write(store, view, [put('account', account)]);
+  return account;
+}
+
+/**
+ * Moves every transaction of an account to another account, then deletes
+ * the account, in one append. A transfer leg that would land on the account
+ * of its other leg is refused.
+ */
+export async function deleteAccountMovingTo(store: FinanceStoreApi, id: string, toId: string): Promise<number> {
+  const view = await readLedger(store);
+  if (!view.ledger.accounts.some((a) => a.id === id)) throw notFound('account', id);
+  if (!toId || toId === id) throw new LedgerInputError('choose another account to move the transactions to');
+  if (!view.ledger.accounts.some((a) => a.id === toId)) throw new LedgerInputError('the account to move to does not exist');
+  const moving = view.ledger.transactions.filter((t) => t.accountId === id);
+  for (const tx of moving) {
+    if (tx.transferId && view.ledger.transactions.some((o) => o.transferId === tx.transferId && o.id !== tx.id && o.accountId === toId)) {
+      throw new LedgerInputError(`${tx.date}: a transfer between these two accounts cannot be moved onto one account; delete it first`, 409);
+    }
+  }
+  await write(store, view, [...moving.map((t) => put('transaction', { ...t, accountId: toId })), del('account', id)]);
+  return moving.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +231,128 @@ export async function deleteTransaction(store: FinanceStoreApi, id: string): Pro
   const legs = legsOf(view, current);
   await write(store, view, legs.map((t) => del('transaction', t.id)));
   return legs.length;
+}
+
+export const TRANSACTION_KINDS = ['expense', 'income', 'transfer'] as const;
+export type TransactionKind = (typeof TRANSACTION_KINDS)[number];
+
+export interface BulkChange {
+  categoryId?: unknown;
+  accountId?: unknown;
+  kind?: unknown;
+  date?: unknown;
+}
+
+const MAX_BULK = 5000;
+
+function bulkIds(ids: readonly string[]): string[] {
+  if (!Array.isArray(ids) || !ids.length) throw new LedgerInputError('choose at least one transaction');
+  if (ids.some((id) => typeof id !== 'string')) throw new LedgerInputError('ids must be transaction ids');
+  const unique = [...new Set(ids)];
+  if (unique.length > MAX_BULK) throw new LedgerInputError(`at most ${MAX_BULK} transactions at once`);
+  return unique;
+}
+
+/**
+ * Changes category, account, kind or date on many transactions in one
+ * append: one event per changed transaction, so one undo reverts it all.
+ * A date or category change on a transfer leg changes its other leg too;
+ * an account change moves the chosen leg only; a transfer leg's kind cannot
+ * change. All or nothing: one row that does not fit refuses the request.
+ */
+export async function bulkUpdateTransactions(store: FinanceStoreApi, ids: readonly string[], change: BulkChange): Promise<number> {
+  const wanted = bulkIds(ids);
+  const view = await readLedger(store);
+  const has = (k: keyof BulkChange) => change[k] !== undefined && change[k] !== '';
+  if (change.categoryId === undefined && !has('accountId') && !has('kind') && !has('date')) throw new LedgerInputError('choose what to change');
+  let categoryId: string | null | undefined;
+  if (change.categoryId !== undefined) {
+    if (change.categoryId === null || change.categoryId === '') categoryId = null;
+    else if (typeof change.categoryId !== 'string' || !view.ledger.categories.some((c) => c.id === change.categoryId)) {
+      throw new LedgerInputError('category does not exist');
+    } else categoryId = change.categoryId;
+  }
+  let accountId: string | undefined;
+  if (has('accountId')) {
+    if (typeof change.accountId !== 'string' || !view.ledger.accounts.some((a) => a.id === change.accountId)) throw new LedgerInputError('account does not exist');
+    accountId = change.accountId;
+  }
+  let kind: TransactionKind | undefined;
+  if (has('kind')) {
+    if (typeof change.kind !== 'string' || !(TRANSACTION_KINDS as readonly string[]).includes(change.kind)) {
+      throw new LedgerInputError(`kind must be one of ${TRANSACTION_KINDS.join(', ')}`);
+    }
+    kind = change.kind as TransactionKind;
+  }
+  let date: string | undefined;
+  if (has('date')) {
+    if (typeof change.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(change.date) || Number.isNaN(Date.parse(`${change.date}T00:00:00Z`))) {
+      throw new LedgerInputError('date must be a date, YYYY-MM-DD');
+    }
+    date = change.date;
+  }
+  const cats = new Map(view.ledger.categories.map((c) => [c.id, c]));
+  const byId = new Map(view.ledger.transactions.map((t) => [t.id, t]));
+  const next = new Map<string, Transaction>();
+  const get = (t: Transaction) => next.get(t.id) ?? t;
+  for (const id of wanted) {
+    const tx = byId.get(id);
+    if (!tx) throw notFound('transaction', id);
+    const where = `${tx.date} ${tx.payee || 'transaction'}`;
+    const legs = legsOf(view, tx);
+    const row = { ...get(tx) };
+    if (kind) {
+      if (tx.transferId) {
+        if (kind !== 'transfer') throw new LedgerInputError(`${where}: a transfer between two own accounts keeps its kind; delete it and add it again`);
+      } else if (kind === 'transfer') {
+        row.categoryId = cats.has(TRANSFER_CATEGORY_ID) ? TRANSFER_CATEGORY_ID : row.categoryId;
+      } else {
+        row.direction = kind === 'income' ? 'in' : 'out';
+        const c = row.categoryId ? cats.get(row.categoryId) : undefined;
+        if (c && c.kind !== kind) row.categoryId = null;
+      }
+    }
+    if (categoryId !== undefined) row.categoryId = categoryId;
+    if (accountId) {
+      if (tx.transferId && legs.some((l) => l.id !== tx.id && get(l).accountId === accountId)) {
+        throw new LedgerInputError(`${where}: a transfer needs two different accounts`);
+      }
+      row.accountId = accountId;
+    }
+    if (date) row.date = date;
+    try {
+      checkCategoryFits(row.categoryId ? cats.get(row.categoryId) : undefined, row.direction, Boolean(row.transferId));
+    } catch (err) {
+      throw new LedgerInputError(`${where}: ${(err as Error).message}`);
+    }
+    next.set(tx.id, row);
+    // Shared fields follow on the other leg of a transfer.
+    for (const leg of legs) {
+      if (leg.id === tx.id) continue;
+      const other = { ...get(leg) };
+      if (date) other.date = date;
+      if (categoryId !== undefined) other.categoryId = categoryId;
+      next.set(leg.id, other);
+    }
+  }
+  const changed = [...next.values()].filter((t) => JSON.stringify(t) !== JSON.stringify(byId.get(t.id)));
+  if (changed.length) await write(store, view, changed.map((t) => put('transaction', t)));
+  return changed.length;
+}
+
+/** Deletes many transactions in one append (a transfer goes with all its legs). */
+export async function bulkDeleteTransactions(store: FinanceStoreApi, ids: readonly string[]): Promise<number> {
+  const wanted = bulkIds(ids);
+  const view = await readLedger(store);
+  const byId = new Map(view.ledger.transactions.map((t) => [t.id, t]));
+  const gone = new Set<string>();
+  for (const id of wanted) {
+    const tx = byId.get(id);
+    if (!tx) throw notFound('transaction', id);
+    for (const leg of legsOf(view, tx)) gone.add(leg.id);
+  }
+  await write(store, view, [...gone].map((id) => del('transaction', id)));
+  return gone.size;
 }
 
 /** Sets one category (or none) on many transactions in a single append. */
