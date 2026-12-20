@@ -120,8 +120,8 @@ import {
   resolveSetupBuySignal,
   type SetupRow,
 } from './setups.js';
-import { createInvestmentsRouter } from './investments.js';
-import { defaultFinanceDataDir } from '@stock-buddy/finance';
+import { createInvestmentsRouter, openDashboardStore } from './investments.js';
+import { defaultFinanceHome } from '@stock-buddy/finance';
 
 loadEnv();
 
@@ -131,7 +131,7 @@ const PORT = Number(process.env.STOCK_BUDDY_DASHBOARD_PORT ?? 3000);
 
 const app = express();
 app.use(express.json());
-app.use(createInvestmentsRouter({ dataDir: defaultFinanceDataDir(__dirname), publicDir }));
+app.use(createInvestmentsRouter({ store: openDashboardStore(defaultFinanceHome(__dirname)), publicDir }));
 
 const discoverCache = new Map<string, { at: number; data: Record<string, unknown> }>();
 const DISCOVER_TTL_MS = 60 * 60 * 1000;

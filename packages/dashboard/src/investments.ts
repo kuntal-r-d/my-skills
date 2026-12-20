@@ -1,31 +1,63 @@
 /**
  * Investment Buddy holdings: the /investments page and its JSON API.
  *
- * Reads and writes only the local finance folder (holdings file); it never
- * touches the market database.
+ * Reads and writes only the finance store (segment files in Google Drive
+ * through connector-mcp, or a local folder); it never touches the market
+ * database.
  */
 
-import { Router, type Request, type Response } from 'express';
-import { join } from 'node:path';
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { join, resolve } from 'node:path';
 import {
   confirmHolding,
   formatMoney,
-  loadHoldings,
+  holdingsOf,
+  importLegacyHoldings,
   minorToDecimal,
+  openFinanceStore,
   parseMoney,
-  saveHoldings,
+  putHoldings,
   summarizeHoldings,
+  type FinanceStore,
   type HoldingSummary,
   type Minor,
+  type SyncStatus,
 } from '@stock-buddy/finance';
 
 export interface InvestmentsOptions {
-  /** The finance folder holding holdings.json. */
-  dataDir: string;
+  /** The finance store holdings are read from and written to. */
+  store: FinanceStore;
   /** Directory of the static page files. */
   publicDir: string;
   /** Today's date in Asia/Dhaka, YYYY-MM-DD; injectable for tests. */
   today?: () => string;
+}
+
+/** Environment variable naming a round 1 holdings.json to import once. */
+export const IMPORT_HOLDINGS_ENV = 'IBUD_IMPORT_HOLDINGS';
+
+/**
+ * The dashboard's store, from finance.config.json under `home`. When a round 1
+ * holdings file is named (IBUD_IMPORT_HOLDINGS, else importHoldingsFrom in the
+ * config) it is imported once, in the background. Logs counts, never amounts.
+ */
+export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = process.env): FinanceStore {
+  const { store, config } = openFinanceStore({ home, env });
+  const legacy = env[IMPORT_HOLDINGS_ENV]?.trim() || config.importHoldingsFrom;
+  if (legacy) {
+    importLegacyHoldings(store, resolve(home, legacy))
+      .then((r) =>
+        console.log(
+          r.alreadyDone
+            ? 'Investment Buddy: round 1 holdings were already imported'
+            : `Investment Buddy: imported ${r.imported} round 1 holdings (${r.skipped} already in the store)`,
+        ),
+      )
+      .catch((err: unknown) =>
+        console.warn(`Investment Buddy: round 1 holdings not imported: ${err instanceof Error ? err.message : String(err)}`),
+      );
+  }
+  return store;
 }
 
 /** Calendar date in Asia/Dhaka. */
@@ -80,8 +112,20 @@ function present(s: HoldingSummary) {
   };
 }
 
-export function investmentsPayload(dataDir: string) {
-  const { holdings, totals } = summarizeHoldings(loadHoldings(dataDir));
+function presentSync(sync: SyncStatus) {
+  return {
+    backend: sync.backend,
+    deviceId: sync.deviceId,
+    waiting: sync.outbox,
+    offline: sync.offline,
+    lastError: sync.lastError,
+    lastSyncAt: sync.lastSyncAt,
+  };
+}
+
+export async function investmentsPayload(store: FinanceStore) {
+  const read = await store.readAll();
+  const { holdings, totals } = summarizeHoldings(holdingsOf(read));
   return {
     holdings: holdings.map(present),
     totals: {
@@ -92,6 +136,7 @@ export function investmentsPayload(dataDir: string) {
       xirrPct: round(totals.xirrPct, 2),
       unconfirmedCount: totals.unconfirmedCount,
     },
+    sync: { ...presentSync(read.sync), skippedLines: read.warnings.length },
   };
 }
 
@@ -99,42 +144,67 @@ function badRequest(res: Response, message: string): void {
   res.status(400).json({ error: message });
 }
 
+type AsyncHandler = (req: Request, res: Response) => Promise<void>;
+
+function handle(fn: AsyncHandler) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res).catch(next);
+  };
+}
+
 export function createInvestmentsRouter(options: InvestmentsOptions): Router {
   const router = Router();
+  const store = options.store;
   const today = options.today ?? (() => dhakaToday());
 
   router.get('/investments', (_req: Request, res: Response) => {
     res.sendFile(join(options.publicDir, 'investments.html'));
   });
 
-  router.get('/api/investments', (_req: Request, res: Response) => {
-    res.json(investmentsPayload(options.dataDir));
+  router.get(
+    '/api/investments',
+    handle(async (_req, res) => {
+      res.json(await investmentsPayload(store));
+    }),
+  );
+
+  router.post(
+    '/api/investments/:id/confirm',
+    handle(async (req, res) => {
+      const body = (req.body ?? {}) as { units?: unknown; price?: unknown; asOf?: unknown };
+      const units = typeof body.units === 'string' ? Number(body.units.replace(/,/g, '')) : Number(body.units);
+      if (!Number.isFinite(units) || units <= 0) return badRequest(res, 'units must be a positive number');
+      let priceMinor: Minor;
+      try {
+        priceMinor = parseMoney(String(body.price ?? ''));
+      } catch {
+        return badRequest(res, 'price must be an amount in BDT, for example 12.50');
+      }
+      if (priceMinor <= 0) return badRequest(res, 'price must be more than zero');
+      const asOf = body.asOf === undefined || body.asOf === '' ? today() : String(body.asOf);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return badRequest(res, 'asOf must be YYYY-MM-DD');
+
+      const holding = holdingsOf(await store.readAll()).find((h) => h.id === req.params.id);
+      if (!holding) {
+        res.status(404).json({ error: `no holding with id ${req.params.id}` });
+        return;
+      }
+      await putHoldings(store, [confirmHolding(holding, { units, priceMinor, asOf })]);
+      res.json(await investmentsPayload(store));
+    }),
+  );
+
+  router.get('/api/finance/sync', (_req: Request, res: Response) => {
+    res.json(presentSync(store.syncStatus()));
   });
 
-  router.post('/api/investments/:id/confirm', (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as { units?: unknown; price?: unknown; asOf?: unknown };
-    const units = typeof body.units === 'string' ? Number(body.units.replace(/,/g, '')) : Number(body.units);
-    if (!Number.isFinite(units) || units <= 0) return badRequest(res, 'units must be a positive number');
-    let priceMinor: Minor;
-    try {
-      priceMinor = parseMoney(String(body.price ?? ''));
-    } catch {
-      return badRequest(res, 'price must be an amount in BDT, for example 12.50');
-    }
-    if (priceMinor <= 0) return badRequest(res, 'price must be more than zero');
-    const asOf = body.asOf === undefined || body.asOf === '' ? today() : String(body.asOf);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return badRequest(res, 'asOf must be YYYY-MM-DD');
-
-    const holdings = loadHoldings(options.dataDir);
-    const index = holdings.findIndex((h) => h.id === req.params.id);
-    if (index === -1) {
-      res.status(404).json({ error: `no holding with id ${req.params.id}` });
-      return;
-    }
-    holdings[index] = confirmHolding(holdings[index], { units, priceMinor, asOf });
-    saveHoldings(options.dataDir, holdings);
-    res.json(investmentsPayload(options.dataDir));
-  });
+  router.post(
+    '/api/finance/sync',
+    handle(async (_req, res) => {
+      const { uploaded } = await store.flushOutbox();
+      res.json({ uploaded, ...presentSync(store.syncStatus()) });
+    }),
+  );
 
   return router;
 }

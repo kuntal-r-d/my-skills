@@ -2,6 +2,8 @@
 
 > The product is now called Investment Buddy. Its technical names are unchanged for now: the npm scope `@stock-buddy/*`, the MCP server `stock-buddy`, the `STOCK_BUDDY_*` environment variables, the `com.stockbuddy.*` LaunchAgents, the repository and the dashboard port.
 
+> Investment Buddy's own finance data (the `/investments` page) is kept in Google Drive, in a folder named `Investment Buddy`, reached through connector-mcp on `127.0.0.1:9903`. Each device writes only its own immutable event files there and merges every device's files on read. Local state, all ignored by git: `finance.config.json` (this device's id, backend, Drive folder id, pacing) and `.finance-cache/` (downloaded segments, merged state, and the outbox of changes waiting to sync). `IBUD_FINANCE_HOME` moves both; `CONNECTOR_MCP_TOKEN` supplies the connector token, else it is read from the macOS keychain. No finance data is ever stored in the market database or committed.
+
 A comprehensive suite of AI-powered stock analysis tools for the Dhaka Stock Exchange (DSE), built on the MCP (Model Context Protocol) framework.
 
 ## 🚀 Quick Start

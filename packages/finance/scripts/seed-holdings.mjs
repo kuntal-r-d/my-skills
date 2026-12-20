@@ -1,33 +1,40 @@
 #!/usr/bin/env node
 /**
- * Load holdings from an ibud-seed.json into the local finance folder.
+ * Load holdings from an ibud-seed.json into the finance store.
  *
- *   node packages/finance/scripts/seed-holdings.mjs <path/to/ibud-seed.json> [--data-dir <dir>]
+ *   node packages/finance/scripts/seed-holdings.mjs <path/to/ibud-seed.json> [--home <dir>]
  *
- * The folder defaults to $IBUD_FINANCE_DATA_DIR, else `.finance-data/` at the
- * repository root (ignored by git). Prints counts and the file written, never
- * an amount. Needs the package built first (`npm run build -w @stock-buddy/finance`).
+ * The store is the one finance.config.json describes under the finance home
+ * ($IBUD_FINANCE_HOME, else the repository root; --home overrides). With the
+ * Google Drive backend this script makes no network call: the holdings wait in
+ * the local outbox and the dashboard uploads them on its next read. With the
+ * folder backend they are written straight to the folder.
+ *
+ * Prints counts, never an amount. Needs the package built first
+ * (`npm run build -w @stock-buddy/finance`).
  */
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { defaultFinanceDataDir, holdingsFromSeed, saveHoldings } from '../dist/index.js';
+import { defaultFinanceHome, holdingsFromSeed, loadOrCreateConfig, openFinanceStore, putHoldings } from '../dist/index.js';
 
-function main() {
+const USAGE = 'usage: seed-holdings.mjs <ibud-seed.json> [--home <dir>]\n';
+
+async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      'data-dir': { type: 'string' },
+      home: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
-    process.stdout.write('usage: seed-holdings.mjs <ibud-seed.json> [--data-dir <dir>]\n');
+    process.stdout.write(USAGE);
     return 0;
   }
   if (positionals.length !== 1) {
-    process.stderr.write('usage: seed-holdings.mjs <ibud-seed.json> [--data-dir <dir>]\n');
+    process.stderr.write(USAGE);
     return 1;
   }
   const seedPath = resolve(positionals[0]);
@@ -45,13 +52,24 @@ function main() {
     process.stderr.write(`invalid seed: ${err instanceof Error ? err.message : String(err)}\n`);
     return 2;
   }
-  const dir = values['data-dir'] ? resolve(values['data-dir']) : defaultFinanceDataDir();
-  const file = saveHoldings(dir, holdings);
+  const home = values.home ? resolve(values.home) : defaultFinanceHome();
+  const config = loadOrCreateConfig(home);
+  const { store } = openFinanceStore({ home, offline: config.backend === 'connector' });
+  const result = await putHoldings(store, holdings);
   const unconfirmed = holdings.filter((h) => h.status === 'unconfirmed').length;
-  process.stdout.write(
-    `wrote ${holdings.length} holdings (${unconfirmed} unconfirmed) to ${file}\n`,
-  );
+  const where = result.queued
+    ? 'queued in the outbox; the dashboard uploads them to Google Drive on its next read'
+    : `written to the ${config.backend} store`;
+  process.stdout.write(`${holdings.length} holdings (${unconfirmed} unconfirmed) ${where} (device ${store.deviceId()})\n`);
   return 0;
 }
 
-process.exitCode = main();
+main().then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err) => {
+    process.stderr.write(`seed failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exitCode = 2;
+  },
+);

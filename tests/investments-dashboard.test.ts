@@ -6,8 +6,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { holdingsFromSeed, saveHoldings } from '@stock-buddy/finance';
+import { holdingsFromSeed, openFinanceStore, putHoldings, readHoldings, type FinanceStore } from '@stock-buddy/finance';
 import { createInvestmentsRouter } from '../packages/dashboard/src/investments.js';
+import { FakeConnector } from '../packages/finance/src/connector/fake-connector.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const publicDir = join(repoRoot, 'packages/dashboard/public');
@@ -39,10 +40,17 @@ function syntheticSeed() {
   };
 }
 
-async function withServer<T>(dataDir: string, fn: (base: string) => Promise<T>): Promise<T> {
+const quiet = { warn: () => {} };
+
+/** A folder-backed store in a temporary finance home. */
+function folderStore(home: string): FinanceStore {
+  return openFinanceStore({ home, defaults: { backend: 'folder' }, logger: quiet }).store;
+}
+
+async function withServer<T>(store: FinanceStore, fn: (base: string) => Promise<T>): Promise<T> {
   const app = express();
   app.use(express.json());
-  app.use(createInvestmentsRouter({ dataDir, publicDir, today: () => '2027-01-05' }));
+  app.use(createInvestmentsRouter({ store, publicDir, today: () => '2027-01-05' }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const { port } = server.address() as AddressInfo;
@@ -107,7 +115,7 @@ describe('/investments', () => {
   }
 
   it('serves the page', async () => {
-    await withServer(tempDataDir(), async (base) => {
+    await withServer(folderStore(tempDataDir()), async (base) => {
       const res = await fetch(`${base}/investments`);
       expect(res.status).toBe(200);
       const html = await res.text();
@@ -117,23 +125,24 @@ describe('/investments', () => {
   });
 
   it('returns an empty list with an empty finance folder', async () => {
-    await withServer(tempDataDir(), async (base) => {
+    await withServer(folderStore(tempDataDir()), async (base) => {
       const body = await (await fetch(`${base}/api/investments`)).json();
       expect(body.holdings).toEqual([]);
       expect(body.totals.xirrPct).toBeNull();
+      expect(body.sync).toMatchObject({ backend: 'folder', waiting: 0, offline: false });
     });
   });
 
   it('shows an unconfirmed purchase until units and price are saved, then values it at the saved price', async () => {
-    const dir = tempDataDir();
-    saveHoldings(dir, holdingsFromSeed(syntheticSeed()));
-    await withServer(dir, async (base) => {
+    const store = folderStore(tempDataDir());
+    await putHoldings(store, holdingsFromSeed(syntheticSeed()));
+    await withServer(store, async (base) => {
       const before = await (await fetch(`${base}/api/investments`)).json();
       const lumpBefore = before.holdings.find((h: { id: string }) => h.id === 'demo-lump');
       expect(lumpBefore.status).toBe('unconfirmed');
       expect(lumpBefore.xirrPct).toBeNull();
       expect(lumpBefore.gainPct).toBeNull();
-      expect(lumpBefore.exitLoadFreeFrom).toBe('2026-10-14');
+      expect(lumpBefore.exitLoadFreeFrom).toBe('2026-10-15');
       expect(lumpBefore.invested.display).toBe('Tk 5,000.00');
 
       const res = await fetch(`${base}/api/investments/demo-lump/confirm`, {
@@ -152,12 +161,15 @@ describe('/investments', () => {
       expect(lump.valueAsOf).toBe('2027-01-05');
       expect(after.totals.unconfirmedCount).toBe(0);
     });
+    // The edit is an event in the store, so a fresh store over the same folder sees it.
+    const reread = await readHoldings(store);
+    expect(reread.find((h) => h.id === 'demo-lump')?.status).toBe('confirmed');
   });
 
   it('refuses bad confirmation input and an unknown holding', async () => {
-    const dir = tempDataDir();
-    saveHoldings(dir, holdingsFromSeed(syntheticSeed()));
-    await withServer(dir, async (base) => {
+    const store = folderStore(tempDataDir());
+    await putHoldings(store, holdingsFromSeed(syntheticSeed()));
+    await withServer(store, async (base) => {
       const post = (id: string, body: unknown) =>
         fetch(`${base}/api/investments/${id}/confirm`, {
           method: 'POST',
@@ -173,6 +185,30 @@ describe('/investments', () => {
     });
   });
 
+  it('shows changes waiting to sync while Google Drive is unreachable, and uploads them on Sync now', async () => {
+    const fake = new FakeConnector();
+    const { store } = openFinanceStore({ home: tempDataDir(), fetch: fake.fetch, token: async () => fake.token, logger: quiet });
+    fake.failNext('unreachable', 1000);
+    await putHoldings(store, holdingsFromSeed(syntheticSeed()));
+    await withServer(store, async (base) => {
+      const body = await (await fetch(`${base}/api/investments`)).json();
+      expect(body.holdings).toHaveLength(2);
+      expect(body.sync).toMatchObject({ backend: 'connector', waiting: 1, offline: true });
+      expect(JSON.stringify(body.sync)).not.toContain(fake.token);
+      fake.clearFailures();
+      const synced = await (await fetch(`${base}/api/finance/sync`, { method: 'POST' })).json();
+      expect(synced).toMatchObject({ uploaded: 1, waiting: 0, offline: false });
+      expect(fake.filePaths().filter((p) => p.startsWith('Investment Buddy/events/'))).toHaveLength(1);
+    });
+  });
+
+  it('says the exit load ends on the day after purchase plus the window', () => {
+    const js = readFileSync(join(publicDir, 'investments.js'), 'utf8');
+    expect(js).toContain("'No exit load from ' + niceDate(h.exitLoadFreeFrom)");
+    expect(js).not.toContain('No exit load after');
+    expect(js).toContain('waiting to sync');
+  });
+
   it('renders a dash, never 0%, for a missing rate on the page', () => {
     const js = readFileSync(join(publicDir, 'investments.js'), 'utf8');
     expect(js).toMatch(/function pctText\(v\) \{\s*if \(v == null\) return DASH;/);
@@ -181,11 +217,12 @@ describe('/investments', () => {
 });
 
 describe('finance data stays out of git and away from the market database', () => {
-  it('ignores the local finance folder', () => {
-    expect(() =>
-      execFileSync('git', ['check-ignore', '-q', '.finance-data/holdings.json'], { cwd: repoRoot }),
-    ).not.toThrow();
-  });
+  it.each(['.finance-data/holdings.json', '.finance-cache/outbox/x.jsonl', '.finance-cache/index.json', 'finance.config.json'])(
+    'ignores %s',
+    (path) => {
+      expect(() => execFileSync('git', ['check-ignore', '-q', path], { cwd: repoRoot })).not.toThrow();
+    },
+  );
 
   it('new finance and investments code never references the market database', () => {
     const files = [
@@ -200,22 +237,56 @@ describe('finance data stays out of git and away from the market database', () =
   });
 });
 
+describe('one network chokepoint', () => {
+  it('only the connector client opens a network connection in finance and investments code', () => {
+    const files = [
+      ...listFiles(join(repoRoot, 'packages/finance/src')).filter((f) => !/\.test\.ts$/.test(f)),
+      ...listFiles(join(repoRoot, 'packages/finance/scripts')),
+      join(repoRoot, 'packages/dashboard/src/investments.ts'),
+    ].filter((f) => !/connector[\\/](client|fake-connector)\.ts$/.test(f));
+    expect(files.length).toBeGreaterThan(5);
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      expect(text, f).not.toMatch(/\bfetch\(|node:https?['"]|node:net['"]|node:tls['"]|undici|XMLHttpRequest|WebSocket/);
+    }
+  });
+});
+
 describe('seed-holdings script', () => {
-  it('writes holdings from a seed path to the given folder and prints no amount', () => {
+  it('writes holdings from a seed path into the store at --home and prints no amount', async () => {
     const dir = mkdtempSync(join(tmpdir(), `ibud-seed-${Math.random().toString(36).slice(2)}-`));
     try {
       const seedPath = join(dir, 'seed.json');
       writeFileSync(seedPath, JSON.stringify(syntheticSeed()));
-      const dataDir = join(dir, 'data');
+      const home = join(dir, 'home');
+      // A folder-backed home: written straight to the folder.
+      const store = folderStore(home);
       const out = execFileSync(
         process.execPath,
-        [join(repoRoot, 'packages/finance/scripts/seed-holdings.mjs'), seedPath, '--data-dir', dataDir],
+        [join(repoRoot, 'packages/finance/scripts/seed-holdings.mjs'), seedPath, '--home', home],
         { encoding: 'utf8' },
       );
-      expect(out).toMatch(/wrote 2 holdings \(1 unconfirmed\)/);
+      expect(out).toMatch(/2 holdings \(1 unconfirmed\) written to the folder store/);
       expect(out).not.toMatch(/5000|1000|2200/);
-      const saved = JSON.parse(readFileSync(join(dataDir, 'holdings.json'), 'utf8'));
-      expect(saved.holdings.map((h: { id: string }) => h.id)).toEqual(['demo-sip', 'demo-lump']);
+      expect((await readHoldings(store)).map((h) => h.id)).toEqual(['demo-lump', 'demo-sip']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('only queues for the dashboard when the store is Google Drive', () => {
+    const dir = mkdtempSync(join(tmpdir(), `ibud-seed-${Math.random().toString(36).slice(2)}-`));
+    try {
+      const seedPath = join(dir, 'seed.json');
+      writeFileSync(seedPath, JSON.stringify(syntheticSeed()));
+      const home = join(dir, 'home');
+      const out = execFileSync(
+        process.execPath,
+        [join(repoRoot, 'packages/finance/scripts/seed-holdings.mjs'), seedPath, '--home', home],
+        { encoding: 'utf8', env: { ...process.env, CONNECTOR_MCP_TOKEN: '' } },
+      );
+      expect(out).toMatch(/2 holdings \(1 unconfirmed\) queued in the outbox/);
+      expect(readdirSync(join(home, '.finance-cache/outbox'))).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

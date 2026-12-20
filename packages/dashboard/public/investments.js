@@ -1,4 +1,4 @@
-/* Investment Buddy: holdings page. Talks only to /api/investments. */
+/* Investment Buddy: holdings page. Talks only to /api/investments and /api/finance/sync. */
 (function () {
   'use strict';
 
@@ -53,7 +53,7 @@
 
   function exitLoadText(h) {
     if (!h.exitLoadFreeFrom) return null;
-    return 'No exit load after ' + niceDate(h.exitLoadFreeFrom);
+    return 'No exit load from ' + niceDate(h.exitLoadFreeFrom);
   }
 
   function valueText(h) {
@@ -174,7 +174,7 @@
       fact('Gain', moneyText(h.gain)),
       fact('XIRR', pctText(h.xirrPct)),
       h.exitLoad ? fact('Exit load', h.exitLoad.ratePct + '% within ' + h.exitLoad.windowMonths + ' month' + (h.exitLoad.windowMonths === 1 ? '' : 's')) : null,
-      note ? fact('Exit load ends', note) : null,
+      note ? fact('Exit load', note) : null,
     ]));
 
     if (h.status === 'unconfirmed') {
@@ -214,8 +214,36 @@
     renderDetail();
   }
 
+  function syncNow() {
+    var btn = document.getElementById('inv-sync-now');
+    if (btn) btn.disabled = true;
+    fetch('/api/finance/sync', { method: 'POST' })
+      .then(function () { load(); })
+      .catch(function () { load(); });
+  }
+
+  function renderSync(sync) {
+    var box = document.getElementById('inv-sync');
+    box.textContent = '';
+    if (!sync) { box.hidden = true; return; }
+    var parts = [];
+    if (sync.waiting) parts.push(sync.waiting + (sync.waiting === 1 ? ' change' : ' changes') + ' waiting to sync');
+    if (sync.offline) parts.push(sync.backend === 'connector' ? 'Google Drive not reachable, showing saved data' : 'store not reachable');
+    if (sync.skippedLines) parts.push(sync.skippedLines + ' unreadable lines skipped');
+    if (!parts.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.appendChild(el('span', { text: parts.join(' · ') }));
+    if (sync.lastError) box.setAttribute('title', sync.lastError);
+    if (sync.waiting) {
+      var btn = el('button', { type: 'button', className: 'k-btn k-btn-ghost', id: 'inv-sync-now', text: 'Sync now' });
+      btn.addEventListener('click', syncNow);
+      box.appendChild(btn);
+    }
+  }
+
   function render(data) {
     state.data = data;
+    renderSync(data.sync);
     document.getElementById('inv-empty').hidden = data.holdings.length > 0;
     renderTiles(data.totals);
     renderRows(data.holdings);
