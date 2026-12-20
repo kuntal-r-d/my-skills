@@ -92,6 +92,23 @@ export interface HoldingsTotals {
   unconfirmedCount: number;
 }
 
+/** Add calendar days to a YYYY-MM-DD date. */
+export function addDays(date: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) throw new Error(`not a calendar date: "${date}"`);
+  const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * First day a purchase can be sold with no exit load: the day after the
+ * purchase date plus the window. A 1-month load on 2026-12-20 is free from
+ * 2027-01-21.
+ */
+export function exitLoadFreeFrom(purchaseDate: string, windowMonths: number): string {
+  return addDays(addMonths(purchaseDate, windowMonths), 1);
+}
+
 /** Add calendar months to a YYYY-MM-DD date, clamping to the month's last day. */
 export function addMonths(date: string, months: number): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
@@ -156,7 +173,7 @@ export function summarizeHolding(h: Holding): HoldingSummary {
     : null;
   const rate = measured ? xirr(holdingFlows(h)) : null;
   const purchase = lastDepositDate(h);
-  const exitLoadFreeFrom = h.exitLoad && purchase ? addMonths(purchase, h.exitLoad.windowMonths) : null;
+  const freeFrom = h.exitLoad && purchase ? exitLoadFreeFrom(purchase, h.exitLoad.windowMonths) : null;
   return {
     id: h.id,
     name: h.name,
@@ -173,7 +190,7 @@ export function summarizeHolding(h: Holding): HoldingSummary {
     xirrPct: rate === null ? null : rate * 100,
     units: h.position ? h.position.units : null,
     priceMinor: h.position ? h.position.priceMinor : null,
-    exitLoadFreeFrom,
+    exitLoadFreeFrom: freeFrom,
     exitLoad: h.exitLoad,
     indicative: h.indicative,
     cashFlows: [...h.cashFlows].sort((a, b) => a.date.localeCompare(b.date)),

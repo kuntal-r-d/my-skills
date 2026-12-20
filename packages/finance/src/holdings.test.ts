@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  addDays,
   addMonths,
+  exitLoadFreeFrom,
   confirmHolding,
   holdingsFromSeed,
   parseExitLoad,
@@ -105,7 +107,7 @@ describe('holdings model', () => {
     expect(s.gainMinor).toBeNull();
     expect(s.gainPct).toBeNull();
     expect(s.xirrPct).toBeNull();
-    expect(s.exitLoadFreeFrom).toBe('2025-04-30');
+    expect(s.exitLoadFreeFrom).toBe('2025-05-01');
     expect(s.indicative).toMatchObject({ priceMinor: 1025, units: 1951 });
   });
 
@@ -155,6 +157,28 @@ describe('holdings model', () => {
     expect(totals.xirrPct).toBeNull();
     const confirmed = [holdings[0], confirmHolding(holdings[1], { units: 1950, priceMinor: 1030, asOf: '2025-04-15' })];
     expect(summarizeHoldings(confirmed).totals.xirrPct).not.toBeNull();
+  });
+
+  it('frees an exit load from the day after the purchase date plus the window', () => {
+    // A 1-month load on an invented 2031-06-20 purchase is free from 2031-07-21.
+    expect(exitLoadFreeFrom('2031-06-20', 1)).toBe('2031-07-21');
+    expect(exitLoadFreeFrom('2031-12-20', 1)).toBe('2032-01-21');
+    expect(exitLoadFreeFrom('2031-01-31', 1)).toBe('2031-03-01');
+    expect(exitLoadFreeFrom('2031-03-15', 3)).toBe('2031-06-16');
+    expect(addDays('2032-02-28', 1)).toBe('2032-02-29');
+    const [, lump] = holdingsFromSeed({
+      holdings: [
+        { id: 'a', fund: 'A', kind: 'sip', deposits: [{ date: '2031-01-01', amountBdt: 1 }] },
+        {
+          id: 'b',
+          fund: 'B',
+          kind: 'lump-sum',
+          purchases: [{ date: '2031-06-20', amountBdt: 100, priceBdt: null, units: null, status: 'unconfirmed' }],
+          exitLoad: '1% within one month of purchase',
+        },
+      ],
+    });
+    expect(summarizeHolding(lump).exitLoadFreeFrom).toBe('2031-07-21');
   });
 
   it('reads exit-load text and adds months with end-of-month clamping', () => {
