@@ -20,6 +20,7 @@
   </noscript>
   <link rel="stylesheet" href="/investments.css" />
   <link rel="stylesheet" href="/ledger.css" />
+  <link rel="stylesheet" href="/money.css" />
 </head>
 <body>
   <nav class="k-nav" aria-label="Main navigation">
@@ -63,13 +64,15 @@
             <th scope="col" class="num">Money in</th>
             <th scope="col" class="num">Money out</th>
             <th scope="col" class="num">Balance</th>
-            <th scope="col"><span class="k-sub">Edit</span></th>
+            <th scope="col"><span class="k-sub">Actions</span></th>
           </tr>
         </thead>
         <tbody id="acc-rows"></tbody>
         <tfoot id="acc-total"></tfoot>
       </table>
       <p class="empty" id="acc-empty" hidden>No accounts yet. Add your bank, card, bKash or cash first.</p>
+      <p class="k-sub">Click a name to rename it. An archived account is hidden from the pickers but stays in balances and reports.</p>
+      <div id="acc-deleted"></div>
     </section>
 
     <section class="k-card" aria-label="Categories">
@@ -88,10 +91,12 @@
         <button type="submit" class="k-btn">Add category</button>
       </form>
       <div class="k-grid-2" id="cat-lists"></div>
+      <div id="cat-deleted"></div>
     </section>
   </main>
 
   <script src="/ledger-common.js"></script>
+  <script src="/money-ui.js"></script>
   <script src="/accounts.js"></script>
 </body>
 </html>

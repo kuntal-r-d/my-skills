@@ -20,6 +20,7 @@
   </noscript>
   <link rel="stylesheet" href="/investments.css" />
   <link rel="stylesheet" href="/ledger.css" />
+  <link rel="stylesheet" href="/money.css" />
 </head>
 <body>
   <nav class="k-nav" aria-label="Main navigation">
@@ -53,8 +54,49 @@
     <p class="k-sync" id="rv-progress" role="status" hidden></p>
     <p class="k-fd-err" id="rv-error" role="alert" hidden></p>
 
+    <section class="k-card" aria-label="Fetch a period from Gmail">
+      <h2>Fetch a period</h2>
+      <p class="k-muted">Read any dates again, for every bank or the ones you tick. The regular sync's place is never moved back. Messages already queued, booked or skipped are counted as "already have".</p>
+      <form class="k-form" id="rv-fetch-form">
+        <label>Quick pick <select name="quick" id="rv-fetch-quick"></select></label>
+        <label>From <input type="date" name="from" required /></label>
+        <label>To <input type="date" name="to" required /></label>
+        <label class="k-check-label k-wide"><input type="checkbox" name="includeSkipped" /> Also bring back ones I skipped or deleted</label>
+        <div class="k-wide k-quick" id="rv-fetch-senders" aria-label="Senders"></div>
+        <p class="k-sub k-wide" id="rv-fetch-plan"></p>
+        <div class="k-form-actions">
+          <button type="submit" class="k-btn" id="rv-fetch">Fetch this period</button>
+          <button type="button" class="k-btn k-btn-ghost" id="rv-cancel" hidden>Cancel</button>
+        </div>
+      </form>
+      <div class="k-progress" id="rv-fetch-bar" hidden><i style="width: 0"></i></div>
+    </section>
+
+    <form class="k-toolbar" id="rv-filters" aria-label="Filters">
+      <label>Quick pick <select name="quick" id="rv-quick"></select></label>
+      <label>From <input type="date" name="from" /></label>
+      <label>To <input type="date" name="to" /></label>
+      <label>Account <select name="account"></select></label>
+      <label>Category <select name="category"></select></label>
+      <label>Kind
+        <select name="kind">
+          <option value="">Any</option>
+          <option value="expense">Expense</option>
+          <option value="income">Income</option>
+          <option value="transfer">Transfer</option>
+        </select>
+      </label>
+      <label>Search <input type="search" name="q" placeholder="Payee, bank, text" /></label>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="rv-filter-clear">Clear filters</button>
+    </form>
+
     <div class="k-bulk" id="rv-bulk" hidden>
       <span id="rv-bulk-count"></span>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="rv-bulk-all"></button>
+      <label class="k-sub">Category <span id="rv-bulk-category"></span></label>
+      <label class="k-sub">Account <span id="rv-bulk-account"></span></label>
+      <label class="k-sub">Date <input type="date" id="rv-bulk-date" /></label>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="rv-bulk-apply">Set on selected</button>
       <button type="button" class="k-btn k-btn-sm" id="rv-accept">Accept selected</button>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="rv-skip">Skip selected</button>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="rv-clear">Clear selection</button>
@@ -80,6 +122,13 @@
       <p class="empty" id="rv-empty" hidden>Nothing to review. Sync from Gmail to read new alerts.</p>
     </section>
 
+    <section class="k-card" aria-label="Rows already decided">
+      <h2>Already decided</h2>
+      <p class="k-muted">Send an accepted row back to review (its transaction is deleted, with undo), or bring a skipped row back to the queue.</p>
+      <details class="k-deleted" id="rv-accepted-box"><summary id="rv-accepted-title">Accepted</summary><ul class="k-list" id="rv-accepted"></ul></details>
+      <details class="k-deleted" id="rv-skipped-box"><summary id="rv-skipped-title">Skipped</summary><ul class="k-list" id="rv-skipped"></ul></details>
+    </section>
+
     <section class="k-card" id="rv-warnings-card" aria-label="Alerts that could not be read" hidden>
       <h2>Alerts that could not be read</h2>
       <p class="k-muted">These messages did not match their bank's known layout, so nothing was guessed. Enter them by hand if they are transactions, then dismiss.</p>
@@ -96,10 +145,12 @@
         <button type="submit" class="k-btn">Add rule</button>
       </form>
       <ul class="k-list" id="rv-rules"></ul>
+      <div id="rv-rules-deleted"></div>
     </section>
   </main>
 
   <script src="/ledger-common.js"></script>
+  <script src="/money-ui.js"></script>
   <script src="/review.js"></script>
 </body>
 </html>

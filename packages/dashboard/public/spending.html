@@ -20,6 +20,7 @@
   </noscript>
   <link rel="stylesheet" href="/investments.css" />
   <link rel="stylesheet" href="/ledger.css" />
+  <link rel="stylesheet" href="/money.css" />
 </head>
 <body>
   <nav class="k-nav" aria-label="Main navigation">
@@ -54,12 +55,31 @@
         <button type="button" data-kind="week" aria-pressed="false">Week</button>
         <button type="button" data-kind="month" aria-pressed="true">Month</button>
         <button type="button" data-kind="year" aria-pressed="false">Year</button>
+        <button type="button" data-kind="custom" aria-pressed="false">From and To</button>
       </div>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-prev">Previous</button>
       <span class="k-period-label" id="sp-label" aria-live="polite"></span>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-next">Next</button>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="sp-today">Today</button>
     </div>
+
+    <form class="k-toolbar" id="sp-filters" aria-label="Filters">
+      <span class="k-range" id="sp-range" hidden>
+        <label>From <input type="date" name="from" /></label>
+        <label>To <input type="date" name="to" /></label>
+      </span>
+      <label>Quick pick <select name="quick" id="sp-quick"></select></label>
+      <label>Account <select name="account"></select></label>
+      <label>Category <select name="category"></select></label>
+      <label>Kind
+        <select name="kind">
+          <option value="">Any</option>
+          <option value="expense">Expense</option>
+          <option value="income">Income</option>
+        </select>
+      </label>
+      <label>Search <input type="search" name="q" placeholder="Payee, note, tag" /></label>
+    </form>
 
     <p class="empty k-card" id="sp-empty" hidden>No transactions yet. Add some on the Transactions page and this view fills in.</p>
 
@@ -108,6 +128,7 @@
   </main>
 
   <script src="/ledger-common.js"></script>
+  <script src="/money-ui.js"></script>
   <script src="/spending.js"></script>
 </body>
 </html>

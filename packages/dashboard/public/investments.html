@@ -19,6 +19,8 @@
     />
   </noscript>
   <link rel="stylesheet" href="/investments.css" />
+  <link rel="stylesheet" href="/ledger.css" />
+  <link rel="stylesheet" href="/money.css" />
 </head>
 <body>
   <nav class="k-nav" aria-label="Main navigation">
@@ -52,6 +54,24 @@
     <p class="k-fd-err" id="inv-error" hidden></p>
     <p class="k-sync" id="inv-sync" role="status" hidden></p>
 
+    <section class="k-card" aria-label="Add a holding">
+      <h2>Add a holding</h2>
+      <form class="k-form" id="inv-add-form">
+        <label>Name <input name="name" required autocomplete="off" /></label>
+        <label>Manager <input name="manager" autocomplete="off" /></label>
+        <label>Kind <select name="kind"></select></label>
+        <label>First deposit date <input type="date" name="depositDate" /></label>
+        <label>First deposit (BDT) <input name="depositAmount" inputmode="decimal" autocomplete="off" placeholder="1,00,000" /></label>
+        <label>Exit load % <input name="exitLoadPct" inputmode="decimal" autocomplete="off" /></label>
+        <label>within months <input name="exitLoadMonths" inputmode="numeric" autocomplete="off" /></label>
+        <div class="k-form-actions">
+          <button type="submit" class="k-btn">Add holding</button>
+          <label class="k-check-label k-sub"><input type="checkbox" name="another" /> Add another</label>
+        </div>
+      </form>
+      <p class="k-fd-err" id="inv-add-error" role="alert" hidden></p>
+    </section>
+
     <section class="k-card" aria-label="Holdings">
       <table class="k-table" id="inv-table">
         <thead>
@@ -69,12 +89,15 @@
         <tbody id="inv-rows"></tbody>
         <tfoot id="inv-total"></tfoot>
       </table>
-      <p class="empty" id="inv-empty" hidden>No holdings yet. Load a seed file with the seed-holdings script.</p>
+      <p class="empty" id="inv-empty" hidden>No holdings yet. Add one above, or load a seed file with the seed-holdings script.</p>
+      <div id="inv-deleted"></div>
     </section>
 
     <section class="k-card" id="inv-detail" hidden aria-live="polite"></section>
   </main>
 
+  <script src="/ledger-common.js"></script>
+  <script src="/money-ui.js"></script>
   <script src="/investments.js"></script>
 </body>
 </html>

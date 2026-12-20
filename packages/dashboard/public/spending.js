@@ -4,10 +4,54 @@
 
   var I = window.IBUD;
   var el = I.el;
-  var state = { kind: 'month', date: null, data: null };
+  var state = { kind: 'month', date: null, data: null, meta: null };
+  var filters = document.getElementById('sp-filters');
 
   var UNIT_TITLES = { day: 'By day', month: 'By month' };
-  var KIND_NOUNS = { day: 'days', week: 'weeks', month: 'months', year: 'years' };
+  var KIND_NOUNS = { day: 'days', week: 'weeks', month: 'months', year: 'years', custom: 'ranges of the same length' };
+
+  function label(p) {
+    if (p && p.kind === 'custom') return I.niceDate(p.start) + ' to ' + I.niceDate(p.end);
+    return I.periodLabel(p);
+  }
+
+  function field(name) {
+    return filters.elements[name];
+  }
+
+  function query() {
+    var p = new URLSearchParams();
+    p.set('period', state.kind);
+    if (state.kind === 'custom') {
+      if (field('from').value) p.set('from', field('from').value);
+      if (field('to').value) p.set('to', field('to').value);
+    } else if (state.date) p.set('date', state.date);
+    ['account', 'category', 'kind', 'q'].forEach(function (k) {
+      if (field(k).value) p.set(k, field(k).value);
+    });
+    return p.toString();
+  }
+
+  function renderFilters() {
+    var meta = state.meta;
+    if (!meta) return;
+    var acc = field('account').value;
+    var cat = field('category').value;
+    field('account').textContent = '';
+    field('account').appendChild(I.option('', 'All accounts', !acc));
+    meta.accounts.forEach(function (a) { field('account').appendChild(I.option(a.id, a.name + (a.archived ? ' (archived)' : ''), a.id === acc)); });
+    field('category').textContent = '';
+    field('category').appendChild(I.option('', 'All categories', !cat));
+    meta.categories.filter(function (c) { return c.kind !== 'transfer'; }).forEach(function (c) { field('category').appendChild(I.option(c.id, c.label, c.id === cat)); });
+    var quick = document.getElementById('sp-quick');
+    if (!quick.options.length) {
+      quick.appendChild(I.option('', 'Choose...', true));
+      quick.appendChild(I.option('last7', 'Last 7 days', false));
+      quick.appendChild(I.option('this-month', 'This month', false));
+      quick.appendChild(I.option('last-month', 'Last month', false));
+      I.recentMonths(meta.today, 13).forEach(function (m) { quick.appendChild(I.option(m[0], m[1], false)); });
+    }
+  }
 
   function tile(value, label, cls) {
     return el('div', { className: 'k-tile' }, [el('b', { className: cls || '', text: value }), el('span', { text: label })]);
@@ -104,7 +148,9 @@
 
   function render(d) {
     state.data = d;
-    document.getElementById('sp-label').textContent = I.periodLabel(d.period);
+    document.getElementById('sp-label').textContent = label(d.period);
+    document.getElementById('sp-range').hidden = d.period.kind !== 'custom';
+    document.getElementById('sp-today').hidden = d.period.kind === 'custom';
     Array.prototype.forEach.call(document.querySelectorAll('#sp-kinds button'), function (b) {
       b.setAttribute('aria-pressed', String(b.getAttribute('data-kind') === d.period.kind));
     });
@@ -114,7 +160,8 @@
     renderBars(d.series);
     document.getElementById('sp-changes-note').textContent =
       'Against the average of the previous ' + d.biggestChanges.lookback + ' ' + KIND_NOUNS[d.period.kind] + ' (' +
-      I.periodLabel(d.biggestChanges.periods[d.biggestChanges.periods.length - 1]) + ' to ' + I.periodLabel(d.biggestChanges.periods[0]) + '). Expenses only.';
+      label(d.biggestChanges.periods[d.biggestChanges.periods.length - 1]) + ' to ' + label(d.biggestChanges.periods[0]) + '). Expenses only.' +
+      (d.filtered ? ' Filtered: only the transactions that match the filters are counted.' : '');
     changeList('sp-changes-cats', d.biggestChanges.categories);
     changeList('sp-changes-payees', d.biggestChanges.payees);
     categoryRows('sp-expense-rows', d.expenseCategories, 'No expenses in this period.');
@@ -124,26 +171,74 @@
 
   function load() {
     I.showError('sp-error', null);
-    var q = 'period=' + encodeURIComponent(state.kind) + (state.date ? '&date=' + encodeURIComponent(state.date) : '');
-    I.api('GET', '/api/spending?' + q)
-      .then(function (d) {
+    var q = query();
+    I.writeUrl(q);
+    var metaReq = state.meta ? Promise.resolve(state.meta) : I.api('GET', '/api/ledger');
+    Promise.all([metaReq, I.api('GET', '/api/spending?' + q)])
+      .then(function (r) {
+        state.meta = r[0];
+        var d = r[1];
         if (!state.date) state.date = d.today;
+        renderFilters();
         render(d);
       })
       .catch(function (e) { I.showError('sp-error', e); });
   }
 
+  function step(target) {
+    if (!state.data) return;
+    if (state.kind === 'custom') {
+      field('from').value = target.start;
+      field('to').value = target.end;
+    } else state.date = target.start;
+    load();
+  }
+
+  function useCustom(from, to) {
+    state.kind = 'custom';
+    field('from').value = from;
+    field('to').value = to;
+    load();
+  }
+
+  // Filters and the period come from the URL, so a view can be bookmarked.
+  var url = I.readUrl(filters, ['from', 'to', 'account', 'category', 'kind', 'q']);
+  if (url.get('period')) state.kind = url.get('period');
+  if (url.get('date')) state.date = url.get('date');
+
   Array.prototype.forEach.call(document.querySelectorAll('#sp-kinds button'), function (b) {
     b.addEventListener('click', function () {
-      state.kind = b.getAttribute('data-kind');
+      var kind = b.getAttribute('data-kind');
+      if (kind === 'custom') {
+        var today = (state.data && state.data.today) || I.todayIn();
+        if (!field('from').value) field('from').value = I.shiftDays(today, -29);
+        if (!field('to').value) field('to').value = today;
+      }
+      state.kind = kind;
       load();
     });
   });
+  filters.addEventListener('change', function (e) {
+    if (e.target.name === 'quick') {
+      var r = I.quickRange(e.target.value, (state.data && state.data.today) || I.todayIn());
+      e.target.value = '';
+      if (r) useCustom(r.from, r.to);
+      return;
+    }
+    if (e.target.name === 'q') return;
+    load();
+  });
+  filters.addEventListener('submit', function (e) { e.preventDefault(); load(); });
+  var typing = null;
+  field('q').addEventListener('input', function () {
+    clearTimeout(typing);
+    typing = setTimeout(load, 250);
+  });
   document.getElementById('sp-prev').addEventListener('click', function () {
-    if (state.data) { state.date = state.data.previous.start; load(); }
+    if (state.data) step(state.data.previous);
   });
   document.getElementById('sp-next').addEventListener('click', function () {
-    if (state.data) { state.date = state.data.next.start; load(); }
+    if (state.data) step(state.data.next);
   });
   document.getElementById('sp-today').addEventListener('click', function () {
     state.date = state.data ? state.data.today : null;

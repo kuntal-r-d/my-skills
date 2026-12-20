@@ -1,8 +1,9 @@
-/* Investment Buddy: holdings page. Talks only to /api/investments and /api/finance/sync. */
+/* Investment Buddy: holdings page. Talks only to /api/investments, /api/records and /api/finance/sync. */
 (function () {
   'use strict';
 
   var DASH = '-';
+  var I = window.IBUD;
   var state = { data: null, selected: null };
 
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -157,22 +158,139 @@
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       msg.hidden = true;
-      fetch('/api/investments/' + encodeURIComponent(h.id) + '/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ units: units.value, price: price.value, asOf: asOf.value }),
-      })
-        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, body: j }; }); })
-        .then(function (res) {
-          if (!res.ok) throw new Error(res.body.error || 'Save failed');
-          render(res.body);
-        })
-        .catch(function (err) {
-          msg.textContent = err.message;
-          msg.hidden = false;
-        });
+      write(I.api('POST', '/api/investments/' + encodeURIComponent(h.id) + '/confirm', { units: units.value, price: price.value, asOf: asOf.value }), 'Units and price saved', msg);
     });
     return el('div', null, [form, msg]);
+  }
+
+  /** Runs a write that answers with the whole payload; shows an Undo toast and re-renders. */
+  function write(promise, message, msgBox) {
+    if (msgBox) msgBox.hidden = true;
+    return promise
+      .then(function (body) {
+        I.toast(message, body.undo, load);
+        render(body);
+        return body;
+      })
+      .catch(function (err) {
+        if (msgBox) { msgBox.textContent = err.message; msgBox.hidden = false; }
+        else I.toast(err.message);
+      });
+  }
+
+  function kindOptions(select, list, labels, selected) {
+    list.forEach(function (k) { select.appendChild(I.option(k, labels[k] || k, k === selected)); });
+    return select;
+  }
+
+  function editForm(h) {
+    var name = el('input', { name: 'name', required: 'required', autocomplete: 'off' });
+    name.value = h.name;
+    var manager = el('input', { name: 'manager', autocomplete: 'off' });
+    manager.value = h.manager || '';
+    var kind = kindOptions(el('select', { name: 'kind' }), state.data.options.holdingKinds, KIND_LABELS, h.kind);
+    var pct = el('input', { name: 'exitLoadPct', inputmode: 'decimal', autocomplete: 'off' });
+    var months = el('input', { name: 'exitLoadMonths', inputmode: 'numeric', autocomplete: 'off' });
+    if (h.exitLoad) { pct.value = String(h.exitLoad.ratePct); months.value = String(h.exitLoad.windowMonths); }
+    var msg = el('p', { className: 'k-fd-err', role: 'alert', hidden: 'hidden' });
+    var form = el('form', { className: 'k-form' }, [
+      el('label', null, ['Name', name]),
+      el('label', null, ['Manager', manager]),
+      el('label', null, ['Kind', kind]),
+      el('label', null, ['Exit load %', pct]),
+      el('label', null, ['within months', months]),
+      el('button', { type: 'submit', className: 'k-btn k-btn-ghost', text: 'Save details' }),
+    ]);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      write(I.api('PUT', '/api/investments/' + encodeURIComponent(h.id), { name: name.value, manager: manager.value, kind: kind.value, exitLoadPct: pct.value, exitLoadMonths: months.value }), 'Saved ' + name.value, msg);
+    });
+    return el('div', null, [el('h3', { className: 'k-sub', text: 'Details' }), form, msg]);
+  }
+
+  function flowForm(h) {
+    var date = el('input', { type: 'date', name: 'date', required: 'required' });
+    date.value = I.todayIn();
+    var kind = kindOptions(el('select', { name: 'kind' }), state.data.options.cashFlowKinds, FLOW_LABELS, 'deposit');
+    var amount = el('input', { name: 'amount', inputmode: 'decimal', required: 'required', autocomplete: 'off', placeholder: '10,000' });
+    var reinvested = el('input', { type: 'checkbox', name: 'reinvested' });
+    var msg = el('p', { className: 'k-fd-err', role: 'alert', hidden: 'hidden' });
+    var form = el('form', { className: 'k-form' }, [
+      el('label', null, ['Date', date]),
+      el('label', null, ['Kind', kind]),
+      el('label', null, ['Amount (BDT)', amount]),
+      el('label', { className: 'k-check-label k-sub' }, [reinvested, 'Dividend reinvested']),
+      el('button', { type: 'submit', className: 'k-btn', text: 'Add cash flow' }),
+    ]);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      write(I.api('POST', '/api/investments/' + encodeURIComponent(h.id) + '/flows', { date: date.value, kind: kind.value, amount: amount.value, reinvested: reinvested.checked }), (FLOW_LABELS[kind.value] || kind.value) + ' added', msg)
+        .then(function (b) { if (b) amount.value = ''; });
+    });
+    return el('div', null, [el('h3', { className: 'k-sub', text: 'Add a deposit, payout or dividend' }), form, msg]);
+  }
+
+  function valuationForm(h) {
+    var asOf = el('input', { type: 'date', name: 'asOf' });
+    asOf.value = I.todayIn();
+    var units = el('input', { name: 'units', inputmode: 'decimal', autocomplete: 'off' });
+    var price = el('input', { name: 'price', inputmode: 'decimal', autocomplete: 'off' });
+    var value = el('input', { name: 'value', inputmode: 'decimal', autocomplete: 'off', placeholder: 'or the total value' });
+    var cash = el('input', { name: 'cash', inputmode: 'decimal', autocomplete: 'off' });
+    var source = el('select', { name: 'source' }, [I.option('manual', 'Entered by hand', true), I.option('statement', 'From a statement', false)]);
+    var msg = el('p', { className: 'k-fd-err', role: 'alert', hidden: 'hidden' });
+    var form = el('form', { className: 'k-form' }, [
+      el('label', null, ['As of', asOf]),
+      el('label', null, ['Units', units]),
+      el('label', null, ['Price per unit (BDT)', price]),
+      el('label', null, ['Value (BDT)', value]),
+      el('label', null, ['Cash in holding (BDT)', cash]),
+      el('label', null, ['Source', source]),
+      el('button', { type: 'submit', className: 'k-btn k-btn-ghost', text: 'Record valuation' }),
+    ]);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      write(I.api('POST', '/api/investments/' + encodeURIComponent(h.id) + '/valuation', { asOf: asOf.value, units: units.value, price: price.value, value: value.value, cash: cash.value, source: source.value }), 'Valuation recorded', msg);
+    });
+    return el('div', null, [el('h3', { className: 'k-sub', text: 'Record a valuation' }), form, msg]);
+  }
+
+  function flowPath(h, f) {
+    return '/api/investments/' + encodeURIComponent(h.id) + '/flows';
+  }
+
+  function flowRow(h, f) {
+    var kind = FLOW_LABELS[f.kind] || f.kind;
+    if (f.kind === 'dividend') kind += f.reinvested ? ' (reinvested, after tax)' : ' (paid out, after tax)';
+    function save(change, message) {
+      var body = { key: f.key, date: f.date, kind: f.kind, amount: f.amount.decimal, reinvested: f.reinvested };
+      Object.keys(change).forEach(function (k) { body[k] = change[k]; });
+      return write(I.api('PUT', flowPath(h, f), body), message).then(function (b) { if (!b) throw new Error('not saved'); });
+    }
+    var dateCell = el('td', { text: niceDate(f.date) });
+    var kindCell = el('td', { text: kind });
+    var amountCell = el('td', { className: 'num', text: moneyText(f.amount) });
+    var del = el('button', { type: 'button', className: 'k-btn k-btn-ghost k-btn-sm', text: 'Delete' });
+    del.addEventListener('click', function () {
+      if (!window.confirm('Delete the ' + (FLOW_LABELS[f.kind] || f.kind).toLowerCase() + ' of ' + moneyText(f.amount) + ' on ' + niceDate(f.date) + '?')) return;
+      write(I.api('DELETE', flowPath(h, f) + '?key=' + encodeURIComponent(f.key)), 'Cash flow deleted');
+    });
+    if (f.key) {
+      I.inline(dateCell, { type: 'date', value: f.date, save: function (v) { return save({ date: v }, 'Date changed'); } });
+      I.inline(kindCell, { type: 'select', value: f.kind, options: state.data.options.cashFlowKinds.map(function (k) { return [k, FLOW_LABELS[k] || k]; }), save: function (v) { return save({ kind: v }, 'Kind changed'); } });
+      I.inline(amountCell, { type: 'amount', value: f.amount.decimal, save: function (v) { return save({ amount: v }, 'Amount changed'); } });
+    }
+    return el('tr', null, [dateCell, kindCell, amountCell, el('td', { className: 'k-actions' }, [f.key ? del : null])]);
+  }
+
+  function deleteSection(h) {
+    var btn = el('button', { type: 'button', className: 'k-btn k-btn-ghost', text: 'Delete this holding' });
+    btn.addEventListener('click', function () {
+      if (!window.confirm('Delete ' + h.name + ' and its ' + h.cashFlows.length + ' cash flows? You can undo it or restore it from Recently deleted.')) return;
+      state.selected = null;
+      write(I.api('DELETE', '/api/investments/' + encodeURIComponent(h.id)), 'Deleted ' + h.name);
+    });
+    return el('div', { className: 'k-form-actions' }, [btn]);
   }
 
   function renderDetail() {
@@ -210,24 +328,23 @@
       box.appendChild(confirmForm(h));
     }
 
-    var rows = h.cashFlows.map(function (f) {
-      var kind = FLOW_LABELS[f.kind] || f.kind;
-      if (f.kind === 'dividend') kind += f.reinvested ? ' (reinvested, after tax)' : ' (paid out, after tax)';
-      return el('tr', null, [
-        el('td', { text: niceDate(f.date) }),
-        el('td', { text: kind }),
-        el('td', { className: 'num', text: moneyText(f.amount) }),
-      ]);
-    });
+    var rows = h.cashFlows.map(function (f) { return flowRow(h, f); });
     box.appendChild(el('h2', { text: 'Cash flows' }));
+    box.appendChild(el('p', { className: 'k-sub', text: 'Click a date, kind or amount to change it; Enter saves, Escape cancels.' }));
     box.appendChild(el('table', { className: 'k-table' }, [
       el('thead', null, [el('tr', null, [
         el('th', { scope: 'col', text: 'Date' }),
         el('th', { scope: 'col', text: 'Kind' }),
         el('th', { scope: 'col', className: 'num', text: 'Amount' }),
+        el('th', { scope: 'col' }, [el('span', { className: 'k-sub', text: 'Delete' })]),
       ])]),
       el('tbody', null, rows),
     ]));
+    box.appendChild(flowForm(h));
+    box.appendChild(valuationForm(h));
+    box.appendChild(editForm(h));
+    box.appendChild(I.historyBlock('holding', h.id, {}));
+    box.appendChild(deleteSection(h));
   }
 
   function select(id) {
@@ -272,7 +389,34 @@
     renderRows(data.holdings);
     renderTotal(data.totals, data.holdings.length);
     renderDetail();
+    renderAddKinds();
+    I.deletedList(document.getElementById('inv-deleted'), 'holding', 'Recently deleted holdings', function (h) {
+      return h.name + (h.manager ? ' · ' + h.manager : '') + ' · ' + (h.cashFlows ? h.cashFlows.length : 0) + ' cash flows';
+    }, load);
   }
+
+  function renderAddKinds() {
+    var select = document.getElementById('inv-add-form').elements.kind;
+    if (select.options.length) return;
+    kindOptions(select, state.data.options.holdingKinds, KIND_LABELS, 'sip');
+  }
+
+  var addForm = document.getElementById('inv-add-form');
+  addForm.elements.depositDate.value = I.todayIn();
+  addForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var f = addForm.elements;
+    var body = { name: f.name.value, manager: f.manager.value, kind: f.kind.value, exitLoadPct: f.exitLoadPct.value, exitLoadMonths: f.exitLoadMonths.value };
+    if (f.depositAmount.value) body.firstDeposit = { date: f.depositDate.value, amount: f.depositAmount.value };
+    write(I.api('POST', '/api/investments', body), 'Added ' + f.name.value, document.getElementById('inv-add-error')).then(function (b) {
+      if (!b) return;
+      var keepDate = f.depositDate.value;
+      ['name', 'manager', 'depositAmount', 'exitLoadPct', 'exitLoadMonths'].forEach(function (n) { f[n].value = ''; });
+      f.depositDate.value = keepDate;
+      if (f.another.checked) f.name.focus();
+      else { state.selected = b.id; renderRows(state.data.holdings); renderDetail(); }
+    });
+  });
 
   function load() {
     var err = document.getElementById('inv-error');

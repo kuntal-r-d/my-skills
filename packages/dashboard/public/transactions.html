@@ -20,6 +20,7 @@
   </noscript>
   <link rel="stylesheet" href="/investments.css" />
   <link rel="stylesheet" href="/ledger.css" />
+  <link rel="stylesheet" href="/money.css" />
 </head>
 <body>
   <nav class="k-nav" aria-label="Main navigation">
@@ -41,7 +42,7 @@
       <div>
         <span class="k-tag">Ledger</span>
         <h1>Transactions</h1>
-        <p class="k-muted">Every taka in and out, entered by hand. Transfers between your own accounts are neither income nor expense.</p>
+        <p class="k-muted">Every taka in and out. Transfers between your own accounts are neither income nor expense. Click a date, payee, account, category or amount to edit it; Enter saves, Escape cancels.</p>
       </div>
       <button type="button" class="k-btn" id="tx-add">Add transaction</button>
     </header>
@@ -58,16 +59,28 @@
           <option value="week">Week</option>
           <option value="month" selected>Month</option>
           <option value="year">Year</option>
+          <option value="custom">From and To</option>
           <option value="all">All dates</option>
         </select>
       </label>
-      <label>Date <input type="date" name="date" /></label>
-      <div class="k-form-actions">
+      <label data-for="anchor">Date <input type="date" name="date" /></label>
+      <div class="k-form-actions" data-for="anchor">
         <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="tx-prev">Previous</button>
         <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="tx-next">Next</button>
       </div>
+      <label data-for="range">From <input type="date" name="from" /></label>
+      <label data-for="range">To <input type="date" name="to" /></label>
+      <label data-for="range">Quick pick <select name="quick" id="tx-quick"></select></label>
       <label>Account <select name="account"></select></label>
       <label>Category <select name="category"></select></label>
+      <label>Kind
+        <select name="kind">
+          <option value="">Any</option>
+          <option value="expense">Expense</option>
+          <option value="income">Income</option>
+          <option value="transfer">Transfer</option>
+        </select>
+      </label>
       <label>Source
         <select name="source">
           <option value="">Any</option>
@@ -83,8 +96,15 @@
 
     <div class="k-bulk" id="tx-bulk" hidden>
       <span id="tx-bulk-count"></span>
-      <label class="k-sub">Set category <select id="tx-bulk-category"></select></label>
-      <button type="button" class="k-btn k-btn-sm" id="tx-bulk-apply">Recategorise</button>
+      <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="tx-bulk-all"></button>
+      <label class="k-sub">Category <span id="tx-bulk-category"></span></label>
+      <label class="k-sub">Account <span id="tx-bulk-account"></span></label>
+      <label class="k-sub">Kind
+        <select id="tx-bulk-kind"><option value="">Keep</option><option value="expense">Expense</option><option value="income">Income</option><option value="transfer">Transfer (one leg)</option></select>
+      </label>
+      <label class="k-sub">Date <input type="date" id="tx-bulk-date" /></label>
+      <button type="button" class="k-btn k-btn-sm" id="tx-bulk-apply">Apply to selected</button>
+      <button type="button" class="k-btn k-btn-danger k-btn-sm" id="tx-bulk-delete">Delete selected</button>
       <button type="button" class="k-btn k-btn-ghost k-btn-sm" id="tx-bulk-clear">Clear selection</button>
     </div>
 
@@ -100,16 +120,18 @@
             <th scope="col">Category</th>
             <th scope="col">Kind</th>
             <th scope="col" class="num">Amount</th>
-            <th scope="col"><span class="k-sub">Edit</span></th>
+            <th scope="col"><span class="k-sub">Actions</span></th>
           </tr>
         </thead>
         <tbody id="tx-rows"></tbody>
       </table>
       <p class="empty" id="tx-empty" hidden>No transactions here yet.</p>
+      <div id="tx-deleted"></div>
     </section>
   </main>
 
   <script src="/ledger-common.js"></script>
+  <script src="/money-ui.js"></script>
   <script src="/transactions.js"></script>
 </body>
 </html>
