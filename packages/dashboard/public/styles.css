@@ -175,6 +175,7 @@ body {
   border-radius: 6px 6px 0 0;
 }
 .tab:hover { color: var(--text); background: var(--accent-soft); }
+a.tab { display: inline-block; text-decoration: none; }
 .tab.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
