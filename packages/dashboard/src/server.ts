@@ -122,6 +122,7 @@ import {
 } from './setups.js';
 import { createInvestmentsRouter, openDashboardStore } from './investments.js';
 import { createLedgerRouter } from './ledger.js';
+import { createAlertsRouter } from './alerts.js';
 import { defaultFinanceHome, loadOrCreateConfig } from '@stock-buddy/finance';
 
 loadEnv();
@@ -133,9 +134,11 @@ const PORT = Number(process.env.STOCK_BUDDY_DASHBOARD_PORT ?? 3000);
 const app = express();
 app.use(express.json());
 const financeHome = defaultFinanceHome(__dirname);
-const financeStore = openDashboardStore(financeHome);
+const finance = openDashboardStore(financeHome);
+const financeStore = finance.store;
 app.use(createInvestmentsRouter({ store: financeStore, publicDir }));
 app.use(createLedgerRouter({ store: financeStore, publicDir, weekStartsOn: loadOrCreateConfig(financeHome).weekStartsOn }));
+app.use(createAlertsRouter({ store: financeStore, client: finance.client, accountId: finance.config.connector?.accountId ?? null, publicDir }));
 
 const discoverCache = new Map<string, { at: number; data: Record<string, unknown> }>();
 const DISCOVER_TTL_MS = 60 * 60 * 1000;

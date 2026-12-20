@@ -24,6 +24,7 @@ import {
   type FinanceStore,
   type HoldingSummary,
   type Minor,
+  type OpenedStore,
   type SyncStatus,
 } from '@stock-buddy/finance';
 
@@ -40,12 +41,13 @@ export interface InvestmentsOptions {
 export const IMPORT_HOLDINGS_ENV = 'IBUD_IMPORT_HOLDINGS';
 
 /**
- * The dashboard's store, from finance.config.json under `home`. When a round 1
+ * The dashboard's store and its connector client, from finance.config.json under `home`. When a round 1
  * holdings file is named (IBUD_IMPORT_HOLDINGS, else importHoldingsFrom in the
  * config) it is imported once, in the background. Logs counts, never amounts.
  */
-export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = process.env): FinanceStore {
-  const { store, config } = openFinanceStore({ home, env });
+export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = process.env): OpenedStore {
+  const opened = openFinanceStore({ home, env });
+  const { store, config } = opened;
   const legacy = env[IMPORT_HOLDINGS_ENV]?.trim() || config.importHoldingsFrom;
   if (legacy) {
     importLegacyHoldings(store, resolve(home, legacy))
@@ -60,7 +62,7 @@ export function openDashboardStore(home: string, env: NodeJS.ProcessEnv = proces
         console.warn(`Investment Buddy: round 1 holdings not imported: ${err instanceof Error ? err.message : String(err)}`),
       );
   }
-  return store;
+  return opened;
 }
 
 /** Calendar date in Asia/Dhaka. */

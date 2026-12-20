@@ -4,6 +4,8 @@
 
 > Investment Buddy's own finance data (the `/investments` page) is kept in Google Drive, in a folder named `Investment Buddy`, reached through connector-mcp on `127.0.0.1:9903`. Each device writes only its own immutable event files there and merges every device's files on read. Local state, all ignored by git: `finance.config.json` (this device's id, backend, Drive folder id, pacing) and `.finance-cache/` (downloaded segments, merged state, and the outbox of changes waiting to sync). `IBUD_FINANCE_HOME` moves both; `CONNECTOR_MCP_TOKEN` supplies the connector token, else it is read from the macOS keychain. No finance data is ever stored in the market database or committed.
 
+> Bank alert emails (BRAC Bank, Standard Chartered account and card, Mutual Trust Bank account and card, City Bank Citytouch and account alerts, Eastern Bank card) become transactions through the `/review` page: "Sync from Gmail" reads them through connector-mcp's read-only `search_mail`, and each row waits for review until you accept or skip it. The same job runs from the terminal with `npm run finance:sync-alerts -w @stock-buddy/finance -- [--since YYYY-MM-DD]`. Only the parsed fields and the Gmail message id are stored, never an email body; code, PIN, verification and promotional mails are skipped on their subject.
+
 A comprehensive suite of AI-powered stock analysis tools for the Dhaka Stock Exchange (DSE), built on the MCP (Model Context Protocol) framework.
 
 ## 🚀 Quick Start
