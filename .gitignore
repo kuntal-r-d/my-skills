@@ -15,3 +15,6 @@ data/stockbuddy.ci.sqlite
 data/stockbuddy.sqlite.tmp*
 # Investment Buddy local finance data (holdings and personal figures; never commit)
 .finance-data/
+# Investment Buddy store cache, outbox and per-device config (personal figures, Drive ids; never commit)
+.finance-cache/
+finance.config.json

@@ -1,7 +1,7 @@
 /**
- * Local holdings file, the interim store until the Drive-backed store
- * replaces it. One JSON file in a local finance folder that git ignores.
- * Writes go to a temporary file first and are renamed into place.
+ * The round 1 local holdings file: one JSON file in a local finance folder
+ * that git ignores. Holdings now live in the finance store; this file is read
+ * only to import a round 1 folder once (importLegacyHoldings).
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
