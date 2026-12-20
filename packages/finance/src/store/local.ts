@@ -19,7 +19,7 @@ import { findRepoRoot } from '../holdings-file.js';
 import { FolderBackend, type SegmentBackend } from './backend.js';
 import { DriveBackend } from './drive-backend.js';
 import { isDeviceId } from './segments.js';
-import { FinanceStore, type StoreLogger } from './store.js';
+import { FinanceStore, type LocalFirstOptions, type StoreLogger } from './store.js';
 
 export const CONFIG_FILE = 'finance.config.json';
 export const CACHE_DIR = '.finance-cache';
@@ -98,6 +98,8 @@ export interface OpenStoreOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Defaults for a config created by this call. */
   defaults?: Partial<FinanceConfig>;
+  /** Reads from the local cache, Drive refreshed in the background (the dashboard). */
+  localFirst?: boolean | LocalFirstOptions;
 }
 
 export interface OpenedStore {
@@ -105,9 +107,10 @@ export interface OpenedStore {
   config: FinanceConfig;
   home: string;
   /**
-   * The one paced connector client of this process: the Drive backend and
-   * the Gmail alert sync share it, so together they stay inside one pacing
-   * budget. Nothing is called until something uses it.
+   * The one paced connector client of this process, at low priority, for the
+   * Gmail alert sync. The Drive backend uses the same client at high
+   * priority, so together they stay inside one pacing budget and the store's
+   * refresh goes first. Nothing is called until something uses it.
    */
   client: PacedConnectorClient;
 }
@@ -130,7 +133,7 @@ export function openFinanceStore(options: OpenStoreOptions = {}): OpenedStore {
     backend = new FolderBackend(root, config.deviceId);
   } else {
     backend = new DriveBackend({
-      client,
+      client: client.withPriority('high'),
       deviceId: config.deviceId,
       accountId: config.connector?.accountId ?? null,
       rootFolderId: config.connector?.rootFolderId ?? null,
@@ -149,6 +152,7 @@ export function openFinanceStore(options: OpenStoreOptions = {}): OpenedStore {
     now: options.now,
     maxFutureSkewMs: config.maxFutureSkewMs,
     deviceLabel: config.deviceLabel,
+    localFirst: options.localFirst,
   });
-  return { store, config, home, client };
+  return { store, config, home, client: client.withPriority('low') };
 }

@@ -11,6 +11,19 @@
  *   in the cache, and merges them with the outbox into one state.
  * - The cache (`segments/`, `index.json`, `state.json`) is rebuilt from the
  *   backend and safe to delete while the outbox is empty.
+ *
+ * Local-first mode (`localFirst`, used by the dashboard) changes when the
+ * backend is called, not what is stored:
+ * - `readAll` answers from the local cache and the outbox only; it never waits
+ *   for the backend.
+ * - `append` writes to the outbox and returns at once. A flush a few seconds
+ *   later (`flushDelayMs`) packs everything waiting into one segment (split
+ *   only when large) and uploads it, so a burst of writes is one file.
+ * - `refresh` brings the cache up to date in the background: it uploads the
+ *   outbox, then lists what is new (the backend's cheap `listRecent` for the
+ *   current and previous month; a full walk on request, on first use and at
+ *   most once every `fullRefreshEveryMs`) and fetches only segments it has
+ *   not cached. One refresh runs at a time; callers during it share it.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -54,6 +67,33 @@ export interface FinanceStoreOptions {
   /** Never call the backend: appends go to the outbox (for terminal scripts). */
   offline?: boolean;
   deviceLabel?: string;
+  /** Reads from the local cache, writes through the outbox, backend refreshed in the background (see above). */
+  localFirst?: boolean | LocalFirstOptions;
+}
+
+export interface LocalFirstOptions {
+  /** How long after a write the outbox is flushed; writes in between share one segment. Default 3 s. */
+  flushDelayMs?: number;
+  /** A routine refresh becomes a full walk when the last full walk is older than this. Default 24 h. */
+  fullRefreshEveryMs?: number;
+}
+
+export const DEFAULT_FLUSH_DELAY_MS = 3_000;
+export const DEFAULT_FULL_REFRESH_EVERY_MS = 24 * 60 * 60_000;
+export const DEFAULT_AUTO_REFRESH_EVERY_MS = 5 * 60_000;
+
+export interface RefreshReport {
+  /** False when the backend could not be reached or a segment could not be fetched. */
+  ok: boolean;
+  /** True when this refresh walked the whole tree. */
+  full: boolean;
+  /** Segments fetched that were not cached before. */
+  newSegments: number;
+  /** Outbox segments uploaded. */
+  uploaded: number;
+  /** Outbox segments still waiting. */
+  waiting: number;
+  ms: number;
 }
 
 export interface AppendResult {
@@ -72,6 +112,17 @@ export interface SyncStatus {
   offline: boolean;
   lastError: string | null;
   lastSyncAt: string | null;
+  /** True for a local-first store (reads never wait for the backend). */
+  localFirst: boolean;
+  /** A background refresh is running. */
+  refreshing: boolean;
+  /** When the last refresh that reached the backend finished (kept across restarts). */
+  lastRefreshAt: string | null;
+  lastFullRefreshAt: string | null;
+  /** Goes up whenever the local data changes (a write, or a refresh that found new segments). */
+  dataVersion: number;
+  /** Goes up only when a refresh brought segments this process had not seen (another device's writes). */
+  remoteVersion: number;
 }
 
 export interface ReadResult {
@@ -104,6 +155,14 @@ export interface FinanceStoreApi {
 interface CacheIndex {
   backend: string;
   entries: Record<string, { name: string; deviceId: string; month: string; file: string }>;
+  /** Local-first refresh bookkeeping: times and the backend's remembered folders. */
+  listing?: { lastRefreshAt?: string | null; lastFullAt?: string | null; backend?: unknown };
+}
+
+interface CachedText {
+  label: string;
+  deviceId: string;
+  text: string;
 }
 
 interface Source {
@@ -119,6 +178,21 @@ function errorText(err: unknown): string {
 
 function refLabel(ref: SegmentRef): string {
   return `events/${ref.deviceId}/${ref.month}/${ref.name}`;
+}
+
+/** The current UTC month and the one before it, YYYY-MM, newest first (segment folders are named by UTC month). */
+export function recentMonths(nowMs: number): [string, string] {
+  const d = new Date(nowMs);
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth();
+  const fmt = (t: Date) => `${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, '0')}`;
+  return [fmt(new Date(Date.UTC(y, m, 1))), fmt(new Date(Date.UTC(y, m - 1, 1)))];
+}
+
+function timeOf(iso: string | null | undefined): number | null {
+  if (typeof iso !== 'string') return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
 }
 
 export class FinanceStore implements FinanceStoreApi {
@@ -137,6 +211,19 @@ export class FinanceStore implements FinanceStoreApi {
   private lastError: string | null = null;
   private lastSyncAt: string | null = null;
   private flushing: Promise<void> | null = null;
+  private lastFlushFailed = false;
+  // Local-first mode
+  private readonly localFirst: Required<LocalFirstOptions> | null;
+  private memory: Map<string, CachedText> | null = null;
+  private refreshing: Promise<RefreshReport> | null = null;
+  private fullRequested = false;
+  private listingImported = false;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoTimer: ReturnType<typeof setInterval> | null = null;
+  private lastRefreshAt: string | null = null;
+  private lastFullAt: string | null = null;
+  private dataVersion = 0;
+  private remoteVersion = 0;
 
   constructor(options: FinanceStoreOptions) {
     this.backend = options.backend;
@@ -148,6 +235,17 @@ export class FinanceStore implements FinanceStoreApi {
     this.maxFutureSkewMs = options.maxFutureSkewMs ?? DEFAULT_MAX_FUTURE_SKEW_MS;
     this.offlineOnly = options.offline ?? false;
     this.deviceLabel = options.deviceLabel;
+    const lf = options.localFirst;
+    this.localFirst = lf
+      ? {
+          flushDelayMs: (typeof lf === 'object' ? lf.flushDelayMs : undefined) ?? DEFAULT_FLUSH_DELAY_MS,
+          fullRefreshEveryMs: (typeof lf === 'object' ? lf.fullRefreshEveryMs : undefined) ?? DEFAULT_FULL_REFRESH_EVERY_MS,
+        }
+      : null;
+  }
+
+  isLocalFirst(): boolean {
+    return this.localFirst !== null;
   }
 
   deviceId(): string {
@@ -202,6 +300,8 @@ export class FinanceStore implements FinanceStoreApi {
     const file = `${createHash('sha256').update(ref.key).digest('hex').slice(0, 32)}.jsonl`;
     this.writeAtomic(join(this.segmentsDir, file), text);
     index.entries[ref.key] = { name: ref.name, deviceId: ref.deviceId, month: ref.month, file };
+    // Local-first reads see a segment the moment it is cached, before the index is saved.
+    this.memory?.set(ref.key, { label: refLabel(ref), deviceId: ref.deviceId, text });
   }
 
   private readCached(index: CacheIndex, key: string): string | null {
@@ -220,6 +320,11 @@ export class FinanceStore implements FinanceStoreApi {
     const waiting = this.outboxSize();
     if (waiting) throw new Error(`${waiting} changes are waiting to sync; the cache holds them, so it was not deleted`);
     rmSync(this.cacheDir, { recursive: true, force: true });
+    this.memory = null;
+    this.listingImported = false;
+    this.lastRefreshAt = null;
+    this.lastFullAt = null;
+    this.dataVersion += 1;
   }
 
   // -------------------------------------------------------------------------
@@ -258,12 +363,60 @@ export class FinanceStore implements FinanceStoreApi {
     }
   }
 
+  /**
+   * Packs every waiting outbox file into as few segments as the size limit
+   * allows (local-first mode), so a burst of writes uploads as one file. Event
+   * ids seen twice (left by an interrupted packing) are kept once. Synchronous,
+   * so no write lands half-way through.
+   */
+  private packOutbox(): void {
+    const names = this.outboxNames();
+    if (names.length < 2) return;
+    const seen = new Set<string>();
+    const lines: string[] = [];
+    for (const name of names) {
+      for (const raw of readFileSync(join(this.outboxDir, name), 'utf8').split('\n')) {
+        const line = raw.trim();
+        if (line === '') continue;
+        let id: unknown;
+        try {
+          id = (JSON.parse(line) as { id?: unknown }).id;
+        } catch {
+          id = undefined; // an unreadable line is kept, so reading it still warns
+        }
+        if (typeof id === 'string') {
+          if (seen.has(id)) continue;
+          seen.add(id);
+        }
+        lines.push(`${line}\n`);
+      }
+    }
+    const chunks: string[] = [];
+    let current = '';
+    for (const line of lines) {
+      if (current && Buffer.byteLength(current + line, 'utf8') > this.maxSegmentBytes) {
+        chunks.push(current);
+        current = '';
+      }
+      current += line;
+    }
+    if (current) chunks.push(current);
+    // New names: a name that may already have been uploaded is never reused for different content.
+    for (const chunk of chunks) {
+      this.seq += 1;
+      this.toOutbox(segmentName(this.nextTs(), this.seq), chunk);
+    }
+    for (const name of names) unlinkSync(join(this.outboxDir, name));
+  }
+
   /** Uploads the outbox in name order; stops at the first failure. */
   async flushOutbox(): Promise<{ uploaded: number; remaining: number }> {
     if (this.offlineOnly) return { uploaded: 0, remaining: this.outboxSize() };
     while (this.flushing) await this.flushing;
     let uploaded = 0;
+    this.lastFlushFailed = false;
     const run = (async () => {
+      if (this.localFirst) this.packOutbox();
       const index = this.loadIndex();
       try {
         for (const name of this.outboxNames()) {
@@ -276,6 +429,7 @@ export class FinanceStore implements FinanceStoreApi {
         }
         if (uploaded) this.noteSuccess();
       } catch (err) {
+        this.lastFlushFailed = true;
         this.noteFailure('changes kept in the outbox', err);
       } finally {
         if (uploaded) this.saveIndex(index);
@@ -337,6 +491,13 @@ export class FinanceStore implements FinanceStoreApi {
       this.seq += 1;
       return segmentName(events[0].ts, this.seq);
     });
+
+    if (this.localFirst) {
+      const written = chunks.map((chunk, i) => this.toOutbox(names[i], chunk));
+      this.dataVersion += 1;
+      this.scheduleFlush();
+      return { events, segments: written, queued: true };
+    }
 
     let queued = this.offlineOnly;
     if (!queued && this.outboxSize()) {
@@ -433,6 +594,7 @@ export class FinanceStore implements FinanceStoreApi {
   }
 
   syncStatus(offline = false): SyncStatus {
+    if (this.localFirst) this.ensureMemory();
     return {
       backend: this.backend.kind,
       deviceId: this.id,
@@ -440,10 +602,197 @@ export class FinanceStore implements FinanceStoreApi {
       offline: offline || this.lastError !== null,
       lastError: this.lastError,
       lastSyncAt: this.lastSyncAt,
+      localFirst: this.localFirst !== null,
+      refreshing: this.refreshing !== null,
+      lastRefreshAt: this.lastRefreshAt,
+      lastFullRefreshAt: this.lastFullAt,
+      dataVersion: this.dataVersion,
+      remoteVersion: this.remoteVersion,
     };
   }
 
+  // -------------------------------------------------------------------------
+  // Local-first mode
+  // -------------------------------------------------------------------------
+
+  /** Loads the cached segments into memory once; later fetches and uploads add to it. */
+  private ensureMemory(): Map<string, CachedText> {
+    if (this.memory) return this.memory;
+    const index = this.loadIndex();
+    const memory = new Map<string, CachedText>();
+    for (const [key, entry] of Object.entries(index.entries).sort(([, a], [, b]) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      let text: string;
+      try {
+        text = readFileSync(join(this.segmentsDir, entry.file), 'utf8');
+      } catch {
+        continue;
+      }
+      memory.set(key, { label: `events/${entry.deviceId}/${entry.month}/${entry.name}`, deviceId: entry.deviceId, text });
+    }
+    if (this.lastRefreshAt === null) this.lastRefreshAt = index.listing?.lastRefreshAt ?? null;
+    if (this.lastFullAt === null) this.lastFullAt = index.listing?.lastFullAt ?? null;
+    this.memory = memory;
+    return memory;
+  }
+
+  /** The merged state from the cache and the outbox; never calls the backend. */
+  private readLocal(): ReadResult {
+    const sources: Source[] = [];
+    const warnings: SegmentWarning[] = [];
+    for (const cached of this.ensureMemory().values()) {
+      const parsed = parseSegment(cached.text, cached.label);
+      warnings.push(...parsed.warnings);
+      sources.push({ label: cached.label, deviceId: cached.deviceId, events: parsed.events });
+    }
+    for (const name of this.outboxNames()) {
+      let text: string;
+      try {
+        text = readFileSync(join(this.outboxDir, name), 'utf8');
+      } catch {
+        continue; // uploaded and moved into the cache since it was listed
+      }
+      const parsed = parseSegment(text, `outbox/${name}`);
+      warnings.push(...parsed.warnings);
+      sources.push({ label: `outbox/${name}`, deviceId: this.id, events: parsed.events });
+    }
+    const events = sources.flatMap((s) => s.events);
+    return { state: mergeEvents(events), events, warnings, sync: this.syncStatus() };
+  }
+
+  private scheduleFlush(): void {
+    if (!this.localFirst || this.offlineOnly || this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.refresh();
+    }, this.localFirst.flushDelayMs);
+    this.flushTimer.unref?.();
+  }
+
+  /**
+   * Brings the local cache up to date with the backend: uploads the outbox,
+   * lists what is new and fetches it. One runs at a time; a call while one
+   * runs shares it (a full refresh asked for meanwhile runs after it). Never
+   * throws: a failure is in the report and in the sync status.
+   */
+  refresh(options: { full?: boolean } = {}): Promise<RefreshReport> {
+    if (this.refreshing) {
+      if (!options.full) return this.refreshing;
+      this.fullRequested = true;
+      return this.refreshing.then(() => this.refresh({ full: true }));
+    }
+    if (options.full) this.fullRequested = true;
+    const run = this.runRefresh().finally(() => {
+      this.refreshing = null;
+    });
+    this.refreshing = run;
+    return run;
+  }
+
+  private async runRefresh(): Promise<RefreshReport> {
+    const started = this.now();
+    const report: RefreshReport = { ok: false, full: false, newSegments: 0, uploaded: 0, waiting: 0, ms: 0 };
+    const finish = () => {
+      report.waiting = this.outboxSize();
+      report.ms = this.now() - started;
+      return report;
+    };
+    if (this.offlineOnly) return finish();
+    try {
+      this.ensureMemory();
+      const flush = await this.flushOutbox();
+      report.uploaded = flush.uploaded;
+
+      const index = this.loadIndex();
+      if (!this.listingImported) {
+        this.backend.importListing?.(index.listing?.backend);
+        this.listingImported = true;
+      }
+      const lastFull = timeOf(this.lastFullAt);
+      const full =
+        this.fullRequested ||
+        !this.backend.listRecent ||
+        lastFull === null ||
+        started - lastFull >= (this.localFirst?.fullRefreshEveryMs ?? DEFAULT_FULL_REFRESH_EVERY_MS);
+      if (full) this.fullRequested = false;
+      report.full = full;
+
+      let refs: SegmentRef[];
+      try {
+        refs = full ? await this.backend.listSegments() : await this.backend.listRecent!(recentMonths(started));
+      } catch (err) {
+        this.noteFailure('could not refresh from the store; showing saved data', err);
+        return finish();
+      }
+      let fetchFailed = false;
+      const memory = this.ensureMemory();
+      for (const ref of refs) {
+        if (memory.has(ref.key)) continue;
+        // Cached on disk by another process on this device (the terminal sync): no need to fetch it again.
+        const onDisk = this.readCached(index, ref.key);
+        if (onDisk !== null) {
+          memory.set(ref.key, { label: refLabel(ref), deviceId: ref.deviceId, text: onDisk });
+          report.newSegments += 1;
+          continue;
+        }
+        let text: string;
+        try {
+          text = await this.backend.readSegment(ref);
+        } catch (err) {
+          fetchFailed = true;
+          this.noteFailure(`could not fetch ${refLabel(ref)}`, err);
+          continue;
+        }
+        const parsed = parseSegment(text, refLabel(ref));
+        for (const w of parsed.warnings) this.logger.warn(`Investment Buddy store: skipped ${w.file} line ${w.line}: ${w.message}`);
+        this.cacheSegment(index, ref, text);
+        report.newSegments += 1;
+      }
+      if (full) this.lastFullAt = new Date(this.now()).toISOString();
+      this.lastRefreshAt = new Date(this.now()).toISOString();
+      index.listing = {
+        lastRefreshAt: this.lastRefreshAt,
+        lastFullAt: this.lastFullAt,
+        backend: this.backend.exportListing?.(),
+      };
+      this.saveIndex(index);
+      if (report.newSegments) {
+        this.dataVersion += 1;
+        this.remoteVersion += 1;
+      }
+      if (!fetchFailed && !this.lastFlushFailed) this.noteSuccess();
+      report.ok = !fetchFailed && !this.lastFlushFailed;
+      try {
+        this.writeAtomic(join(this.cacheDir, 'state.json'), `${JSON.stringify(stateSnapshot(this.readLocal().state))}\n`);
+      } catch (err) {
+        this.logger.warn(`Investment Buddy store: could not write the state cache: ${errorText(err)}`);
+      }
+    } catch (err) {
+      this.noteFailure('refresh stopped', err);
+    }
+    finish();
+    // Writes that arrived during this refresh go up shortly, unless the backend just failed.
+    if (report.ok && report.waiting) this.scheduleFlush();
+    return report;
+  }
+
+  /** Refreshes now and then every `everyMs` (local-first mode). Timers do not keep the process alive. */
+  startAutoRefresh(everyMs: number = DEFAULT_AUTO_REFRESH_EVERY_MS): void {
+    if (!this.localFirst || this.autoTimer) return;
+    void this.refresh();
+    this.autoTimer = setInterval(() => void this.refresh(), everyMs);
+    this.autoTimer.unref?.();
+  }
+
+  /** Stops the background timers. The outbox stays on disk for the next start. */
+  close(): void {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.autoTimer) clearInterval(this.autoTimer);
+    this.flushTimer = null;
+    this.autoTimer = null;
+  }
+
   async readAll(): Promise<ReadResult> {
+    if (this.localFirst) return this.readLocal();
     const { sources, warnings, offline } = await this.load();
     const events = sources.flatMap((s) => s.events);
     const state = mergeEvents(events);

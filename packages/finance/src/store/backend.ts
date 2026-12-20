@@ -30,8 +30,18 @@ export interface SegmentBackend {
   readonly kind: 'folder' | 'connector';
   /** Writes devices/<deviceId>.json once; does nothing when it is already there. */
   registerDevice(record: DeviceRecord): Promise<void>;
-  /** Every device's segments. */
+  /** Every device's segments (the full walk). */
   listSegments(): Promise<SegmentRef[]>;
+  /**
+   * Optional cheap listing for a routine refresh: segments of these months
+   * (YYYY-MM) only, which may leave out older ones. A backend without it is
+   * always walked in full.
+   */
+  listRecent?(months: readonly string[]): Promise<SegmentRef[]>;
+  /** Optional: what the backend learnt about its folders, for the store to keep in its cache index. */
+  exportListing?(): unknown;
+  /** Optional: the state `exportListing` returned in an earlier run. Unusable state is ignored. */
+  importListing?(state: unknown): void;
   readSegment(ref: SegmentRef): Promise<string>;
   /** Writes a new segment under this device's own directory; never overwrites. */
   writeSegment(name: string, text: string): Promise<SegmentRef>;
