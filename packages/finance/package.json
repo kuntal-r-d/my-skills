@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit",
-    "seed:holdings": "node scripts/seed-holdings.mjs"
+    "seed:holdings": "node scripts/seed-holdings.mjs",
+    "finance:sync-alerts": "node scripts/sync-alerts.mjs"
   },
   "devDependencies": {
     "tsup": "^8.4.0",

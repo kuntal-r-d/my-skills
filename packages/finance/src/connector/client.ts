@@ -5,7 +5,8 @@
  *
  * - Loopback only: any host other than 127.0.0.1 or localhost is refused
  *   before a request is made.
- * - Only the tools Investment Buddy needs can be called.
+ * - Only the tools Investment Buddy needs can be called: the five Drive
+ *   tools of the store and `search_mail` (read-only) for bank alerts.
  * - Pacing: at most `callsPerMinute` calls in any minute (a call waits for a
  *   free slot). On QUOTA_EXCEEDED or HTTP 429 the client backs off: no call is
  *   made for 30 seconds, doubling on each further refusal, capped at 5 minutes,
@@ -17,7 +18,7 @@
 
 import { execFile } from 'node:child_process';
 
-export const ALLOWED_TOOLS = ['list_accounts', 'list_files', 'fetch_file_text', 'create_folder', 'upload_file'] as const;
+export const ALLOWED_TOOLS = ['list_accounts', 'list_files', 'fetch_file_text', 'create_folder', 'upload_file', 'search_mail'] as const;
 export type ConnectorTool = (typeof ALLOWED_TOOLS)[number];
 
 export const DEFAULT_CONNECTOR_URL = 'http://127.0.0.1:9903';

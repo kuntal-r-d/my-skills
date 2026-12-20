@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConnectorError, assertLoopback, createConnectorClient, type ConnectorTool } from './client.js';
+import { ALLOWED_TOOLS, ConnectorError, assertLoopback, createConnectorClient, type ConnectorTool } from './client.js';
 import { FakeConnector } from './fake-connector.js';
 
 function clock(start = Date.UTC(2026, 0, 10, 9, 0, 0)) {
@@ -64,7 +64,11 @@ describe('connector client: tools', () => {
     expect(result.accounts).toHaveLength(1);
   });
 
-  it.each(['send_mail', 'delete_item', 'move_item', 'share_item', 'search_mail', 'gmail_archive'])(
+  it('allows exactly the five Drive tools and search_mail, which is read-only', () => {
+    expect([...ALLOWED_TOOLS].sort()).toEqual(['create_folder', 'fetch_file_text', 'list_accounts', 'list_files', 'search_mail', 'upload_file']);
+  });
+
+  it.each(['send_mail', 'forward_mail', 'delete_item', 'move_item', 'share_item', 'fetch_mail_message', 'label_mail', 'mark_read', 'gmail_archive'])(
     'refuses the tool %s without a request',
     async (tool) => {
       const fake = new FakeConnector();

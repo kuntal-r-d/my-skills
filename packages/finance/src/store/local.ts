@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import {
   createConnectorClient,
   type FetchLike,
+  type PacedConnectorClient,
   type PacingOptions,
   type TokenProvider,
 } from '../connector/client.js';
@@ -94,6 +95,7 @@ export interface OpenStoreOptions {
   fetch?: FetchLike;
   token?: TokenProvider;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
   /** Defaults for a config created by this call. */
   defaults?: Partial<FinanceConfig>;
 }
@@ -102,24 +104,31 @@ export interface OpenedStore {
   store: FinanceStore;
   config: FinanceConfig;
   home: string;
+  /**
+   * The one paced connector client of this process: the Drive backend and
+   * the Gmail alert sync share it, so together they stay inside one pacing
+   * budget. Nothing is called until something uses it.
+   */
+  client: PacedConnectorClient;
 }
 
 export function openFinanceStore(options: OpenStoreOptions = {}): OpenedStore {
   const env = options.env ?? process.env;
   const home = options.home ?? defaultFinanceHome(process.cwd(), env);
   const config = loadOrCreateConfig(home, options.defaults);
+  const client = createConnectorClient({
+    baseUrl: config.connector?.baseUrl,
+    pacing: config.pacing,
+    fetch: options.fetch,
+    token: options.token,
+    now: options.now,
+    sleep: options.sleep,
+  });
   let backend: SegmentBackend;
   if (config.backend === 'folder') {
     const root = config.folder?.root ? resolve(home, config.folder.root) : join(home, '.finance-data', 'store');
     backend = new FolderBackend(root, config.deviceId);
   } else {
-    const client = createConnectorClient({
-      baseUrl: config.connector?.baseUrl,
-      pacing: config.pacing,
-      fetch: options.fetch,
-      token: options.token,
-      now: options.now,
-    });
     backend = new DriveBackend({
       client,
       deviceId: config.deviceId,
@@ -141,5 +150,5 @@ export function openFinanceStore(options: OpenStoreOptions = {}): OpenedStore {
     maxFutureSkewMs: config.maxFutureSkewMs,
     deviceLabel: config.deviceLabel,
   });
-  return { store, config, home };
+  return { store, config, home, client };
 }

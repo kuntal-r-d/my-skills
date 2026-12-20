@@ -88,8 +88,10 @@ export async function addAccount(store: FinanceStoreApi, input: AccountInput): P
 
 export async function updateAccount(store: FinanceStoreApi, id: string, input: AccountInput): Promise<Account> {
   const view = await readLedger(store);
-  if (!view.ledger.accounts.some((a) => a.id === id)) throw notFound('account', id);
-  const account = buildAccount(input, id);
+  const current = view.ledger.accounts.find((a) => a.id === id) as (Account & { alertKeys?: string[] }) | undefined;
+  if (!current) throw notFound('account', id);
+  // Alert numbers mapped to this account on the review screen stay with it.
+  const account = { ...buildAccount(input, id), ...(current.alertKeys?.length ? { alertKeys: current.alertKeys } : {}) };
   await write(store, view, [put('account', account)]);
   return account;
 }

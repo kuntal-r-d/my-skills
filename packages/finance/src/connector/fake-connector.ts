@@ -35,9 +35,22 @@ export interface FakeCall {
 
 export type FakeFailure = 'quota' | 'unreachable' | 'held' | 'server-error';
 
+/** A message in the fake mailbox, as search_mail returns it. Synthetic only. */
+export interface FakeMail {
+  id: string;
+  from: string;
+  subject: string;
+  /** ISO-8601 UTC. */
+  date: string;
+  body: string;
+  bodyContentType: 'text/plain' | 'text/html';
+}
+
 export class FakeConnector {
   readonly token: string;
   readonly files = new Map<string, FakeFile>();
+  /** The fake Gmail mailbox searched by search_mail. */
+  readonly mail: FakeMail[] = [];
   readonly calls: FakeCall[] = [];
   /** Requests that reached the fake (including refused ones). */
   requests = 0;
@@ -250,6 +263,30 @@ export class FakeConnector {
             nativeId: f.id,
             name: f.name,
             parentId,
+          },
+        });
+      }
+      case 'search_mail': {
+        // Like connector-mcp: AND of the criteria, newest first, paged; bodies come with the results.
+        const has = (field: string, needle: unknown) => needle === undefined || field.toLowerCase().includes(String(needle).toLowerCase());
+        const fromMs = args.dateFrom ? Date.parse(String(args.dateFrom)) : -Infinity;
+        const toMs = args.dateTo ? Date.parse(String(args.dateTo)) : Infinity;
+        const matches = this.mail
+          .filter((m) => has(m.from, args.sender) && has(m.subject, args.subject) && (args.keyword === undefined || has(`${m.subject} ${m.body}`, args.keyword)))
+          .filter((m) => Date.parse(m.date) >= fromMs && Date.parse(m.date) <= toMs)
+          .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+        const size = Number(args.maxResults ?? 20);
+        const start = args.pageToken ? Number(args.pageToken) : 0;
+        const page = matches.slice(start, start + size);
+        return this.respond(200, {
+          ok: true,
+          tool,
+          result: {
+            accountId: args.accountId,
+            provider: 'google',
+            results: page.map((m) => ({ ...m, to: ['demo@example.invalid'], bodySnippet: m.body.slice(0, 40), isRead: true, attachments: [] })),
+            nextPageToken: start + size < matches.length ? String(start + size) : null,
+            totalEstimate: matches.length,
           },
         });
       }
