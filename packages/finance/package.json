@@ -1,0 +1,23 @@
+{
+  "name": "@stock-buddy/finance",
+  "version": "2.0.0",
+  "description": "Investment Buddy finance model: money in minor units, XIRR and holdings",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "seed:holdings": "node scripts/seed-holdings.mjs"
+  },
+  "devDependencies": {
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2"
+  }
+}

@@ -13,3 +13,5 @@ data/stockbuddy.sqlite-*
 data/stockbuddy.export.sqlite
 data/stockbuddy.ci.sqlite
 data/stockbuddy.sqlite.tmp*
+# Investment Buddy local finance data (holdings and personal figures; never commit)
+.finance-data/
