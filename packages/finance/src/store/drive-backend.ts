@@ -9,9 +9,14 @@
  * upload_file are called. Writes go only inside the root folder: every
  * create_folder and upload_file names a parent this backend found or created
  * under the root.
+ *
+ * Folders are held as both id forms (see connector/drive-ids.ts): list_files'
+ * `folder` filter gets the native id, the write tools and fetch_file_text get
+ * the qualified one.
  */
 
 import type { ConnectorClient } from '../connector/client.js';
+import { driveIdAccount, driveRef, type DriveRef } from '../connector/drive-ids.js';
 import type { DeviceRecord, SegmentBackend, SegmentRef } from './backend.js';
 import { isDeviceId, isMonth, isSegmentName, monthOfSegment } from './segments.js';
 
@@ -20,6 +25,7 @@ const FETCH_MAX_LENGTH = 1_000_000;
 
 interface DriveFile {
   id: string;
+  nativeId?: string | null;
   name: string;
   isFolder?: boolean;
   mimeType?: string;
@@ -32,6 +38,7 @@ interface ListFilesResult {
 
 export interface DriveLocation {
   accountId: string;
+  /** The root folder's id as connector-mcp returned it (qualified). */
   rootFolderId: string;
 }
 
@@ -39,8 +46,9 @@ export interface DriveBackendOptions {
   client: ConnectorClient;
   deviceId: string;
   accountId?: string | null;
-  rootFolderId?: string | null;
   rootFolderName?: string;
+  /** The recorded root folder: either id form is accepted. */
+  rootFolderId?: string | null;
   /** Called once the account and root folder are known, so they can be recorded in the local config. */
   onResolved?: (location: DriveLocation) => void;
 }
@@ -58,14 +66,18 @@ function byId(a: DriveFile, b: DriveFile): number {
 export class DriveBackend implements SegmentBackend {
   readonly kind = 'connector' as const;
   private accountId: string | null;
-  private rootFolderId: string | null;
+  private rootFolder: DriveRef | null;
   private readonly rootName: string;
-  private readonly folderMemo = new Map<string, string>();
+  private readonly folderMemo = new Map<string, DriveRef>();
 
   constructor(private readonly options: DriveBackendOptions) {
     if (!isDeviceId(options.deviceId)) throw new Error(`not a device id: "${options.deviceId}"`);
     this.accountId = options.accountId ?? null;
-    this.rootFolderId = options.rootFolderId ?? null;
+    this.rootFolder = options.rootFolderId ? driveRef({ id: options.rootFolderId }) : null;
+    const rootAccount = options.rootFolderId ? driveIdAccount(options.rootFolderId) : null;
+    if (rootAccount !== null && this.accountId !== null && rootAccount !== this.accountId) {
+      throw new Error('connector.rootFolderId in finance.config.json belongs to a different account than connector.accountId');
+    }
     this.rootName = options.rootFolderName ?? DEFAULT_ROOT_FOLDER_NAME;
   }
 
@@ -82,14 +94,17 @@ export class DriveBackend implements SegmentBackend {
     return this.accountId;
   }
 
-  private async list(args: { folder?: string; name?: string; type?: 'folder' }): Promise<DriveFile[]> {
+  /** list_files, every page. `folder` is sent as its native id, the only form list_files accepts. */
+  private async list(args: { folder?: DriveRef; name?: string; type?: 'folder' }): Promise<DriveFile[]> {
     const accountId = await this.account();
+    const { folder, ...filters } = args;
     const out: DriveFile[] = [];
     let pageToken: string | undefined;
     do {
       const page = await this.options.client.call<ListFilesResult>('list_files', {
         accountId,
-        ...args,
+        ...filters,
+        ...(folder ? { folder: folder.nativeId } : {}),
         maxResults: 100,
         ...(pageToken ? { pageToken } : {}),
       });
@@ -99,8 +114,8 @@ export class DriveBackend implements SegmentBackend {
     return out;
   }
 
-  private async root(): Promise<string> {
-    if (this.rootFolderId) return this.rootFolderId;
+  private async root(): Promise<DriveRef> {
+    if (this.rootFolder) return this.rootFolder;
     const accountId = await this.account();
     const matches = (await this.list({ name: this.rootName, type: 'folder' })).filter(
       (f) => isFolder(f) && f.name === this.rootName,
@@ -111,48 +126,51 @@ export class DriveBackend implements SegmentBackend {
       );
     }
     if (matches.length === 1) {
-      this.rootFolderId = matches[0].id;
+      this.rootFolder = driveRef(matches[0]);
     } else {
-      const created = await this.options.client.call<{ id: string }>('create_folder', { accountId, name: this.rootName });
-      this.rootFolderId = created.id;
+      const created = await this.options.client.call<DriveFile>('create_folder', { accountId, name: this.rootName });
+      this.rootFolder = driveRef(created);
     }
-    this.options.onResolved?.({ accountId, rootFolderId: this.rootFolderId });
-    return this.rootFolderId;
+    this.options.onResolved?.({ accountId, rootFolderId: this.rootFolder.id });
+    return this.rootFolder;
   }
 
   /** Every folder of this name directly under the parent (two devices may have created one each). */
-  private async folders(parentId: string, name: string): Promise<DriveFile[]> {
-    return (await this.list({ folder: parentId, name, type: 'folder' })).filter((f) => isFolder(f) && f.name === name).sort(byId);
+  private async folders(parent: DriveRef, name: string): Promise<DriveRef[]> {
+    return (await this.list({ folder: parent, name, type: 'folder' }))
+      .filter((f) => isFolder(f) && f.name === name)
+      .sort(byId)
+      .map(driveRef);
   }
 
   /** The folder to write into: the first existing one by id, else a new one. */
-  private async folderForWrite(parentId: string, name: string): Promise<string> {
-    const key = `${parentId}/${name}`;
+  private async folderForWrite(parent: DriveRef, name: string): Promise<DriveRef> {
+    const key = `${parent.nativeId}/${name}`;
     const memo = this.folderMemo.get(key);
     if (memo) return memo;
-    const existing = await this.folders(parentId, name);
-    let id: string;
+    const existing = await this.folders(parent, name);
+    let folder: DriveRef;
     if (existing.length) {
-      id = existing[0].id;
+      folder = existing[0];
     } else {
-      const created = await this.options.client.call<{ id: string }>('create_folder', {
+      const created = await this.options.client.call<DriveFile>('create_folder', {
         accountId: await this.account(),
         name,
-        parentFolderId: parentId,
+        parentFolderId: parent.id,
       });
-      id = created.id;
+      folder = driveRef(created);
     }
-    this.folderMemo.set(key, id);
-    return id;
+    this.folderMemo.set(key, folder);
+    return folder;
   }
 
-  private async upload(parentId: string, filename: string, mimeType: string, text: string): Promise<string> {
+  private async upload(parent: DriveRef, filename: string, mimeType: string, text: string): Promise<string> {
     const result = await this.options.client.call<{ id: string }>('upload_file', {
       accountId: await this.account(),
       filename,
       mimeType,
       content: Buffer.from(text, 'utf8').toString('base64'),
-      parentFolderId: parentId,
+      parentFolderId: parent.id,
     });
     return result.id;
   }
@@ -170,11 +188,11 @@ export class DriveBackend implements SegmentBackend {
     const root = await this.root();
     const refs: SegmentRef[] = [];
     for (const events of await this.folders(root, 'events')) {
-      const deviceFolders = (await this.list({ folder: events.id, type: 'folder' })).filter((f) => isFolder(f) && isDeviceId(f.name));
+      const deviceFolders = (await this.list({ folder: events, type: 'folder' })).filter((f) => isFolder(f) && isDeviceId(f.name));
       for (const device of deviceFolders) {
-        const months = (await this.list({ folder: device.id, type: 'folder' })).filter((f) => isFolder(f) && isMonth(f.name));
+        const months = (await this.list({ folder: driveRef(device), type: 'folder' })).filter((f) => isFolder(f) && isMonth(f.name));
         for (const month of months) {
-          for (const file of await this.list({ folder: month.id })) {
+          for (const file of await this.list({ folder: driveRef(month) })) {
             if (isFolder(file) || !isSegmentName(file.name)) continue;
             refs.push({ key: file.id, deviceId: device.name, month: month.name, name: file.name });
           }
