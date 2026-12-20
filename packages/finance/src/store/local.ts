@@ -40,6 +40,8 @@ export interface FinanceConfig {
   /** A round 1 holdings.json (or its folder) to import once into the store. */
   importHoldingsFrom?: string | null;
   deviceLabel?: string;
+  /** First day of the week for the ledger views: 0 Sunday to 6 Saturday (default 6). */
+  weekStartsOn?: number;
 }
 
 /** $IBUD_FINANCE_HOME, else the repository root above `start`. */
