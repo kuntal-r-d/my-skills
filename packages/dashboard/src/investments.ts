@@ -9,7 +9,21 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { join, resolve } from 'node:path';
 import {
+  CASH_FLOW_KINDS,
+  HOLDING_KINDS,
+  LedgerInputError,
   accountBalances,
+  addFlow,
+  addHolding,
+  asAction,
+  deleteFlow,
+  deleteHolding,
+  flowKeys,
+  recordValuation,
+  updateFlow,
+  updateHolding,
+  type CashFlow,
+  type Holding,
   confirmHolding,
   formatMoney,
   holdingsOf,
@@ -86,7 +100,7 @@ function round(value: number | null, places: number): number | null {
   return Math.round(value * f) / f;
 }
 
-function present(s: HoldingSummary) {
+function present(s: HoldingSummary, keys: Map<CashFlow, string> = new Map()) {
   return {
     id: s.id,
     name: s.name,
@@ -109,6 +123,7 @@ function present(s: HoldingSummary) {
       ? { units: s.indicative.units, price: money(s.indicative.priceMinor), note: s.indicative.note }
       : null,
     cashFlows: s.cashFlows.map((f) => ({
+      key: keys.get(f) ?? null,
       date: f.date,
       kind: f.kind,
       reinvested: f.reinvested ?? false,
@@ -130,7 +145,11 @@ function presentSync(sync: SyncStatus) {
 
 export async function investmentsPayload(store: FinanceStore, today: string = dhakaToday()) {
   const read = await store.readAll();
-  const { holdings, totals } = summarizeHoldings(holdingsOf(read));
+  const stored: Holding[] = holdingsOf(read);
+  const { holdings, totals } = summarizeHoldings(stored);
+  // A cash flow's key is built from the stored order; the summary sorts the same flow objects by date.
+  const keys = new Map<CashFlow, string>();
+  for (const h of stored) flowKeys(h.cashFlows).forEach((k, i) => keys.set(h.cashFlows[i], k));
   const balances = accountBalances(ledgerOf(read).ledger, today);
   const worth = netWorthOf(
     balances,
@@ -147,7 +166,8 @@ export async function investmentsPayload(store: FinanceStore, today: string = dh
       holdingCount: worth.holdingCount,
       unconfirmedHoldings: worth.unconfirmedHoldings,
     },
-    holdings: holdings.map(present),
+    holdings: holdings.map((h) => present(h, keys)),
+    options: { holdingKinds: HOLDING_KINDS, cashFlowKinds: CASH_FLOW_KINDS },
     totals: {
       invested: money(totals.investedMinor),
       value: money(totals.valueMinor),
@@ -209,8 +229,77 @@ export function createInvestmentsRouter(options: InvestmentsOptions): Router {
         res.status(404).json({ error: `no holding with id ${req.params.id}` });
         return;
       }
-      await putHoldings(store, [confirmHolding(holding, { units, priceMinor, asOf })]);
-      res.json(await investmentsPayload(store, today()));
+      const { actionId } = await asAction(store, (s) => putHoldings(s, [confirmHolding(holding, { units, priceMinor, asOf })]));
+      res.json({ ...(await investmentsPayload(store, today())), undo: actionId });
+    }),
+  );
+
+  // Add, edit and delete holdings and their cash flows and valuations. Each
+  // answer is the whole payload plus an undo id for the action.
+  const reply = async (res: Response, actionId: string, status = 200) => {
+    res.status(status).json({ ...(await investmentsPayload(store, today())), undo: actionId });
+  };
+  const bodyOf = (req: Request) => (req.body ?? {}) as Record<string, unknown>;
+
+  router.post(
+    '/api/investments',
+    handle(async (req, res) => {
+      const b = bodyOf(req);
+      const first = b.firstDeposit && typeof b.firstDeposit === 'object' ? (b.firstDeposit as Record<string, unknown>) : null;
+      const { result, actionId } = await asAction(store, (s) => addHolding(s, { ...b, firstDeposit: first }));
+      res.status(201).json({ id: result.id, ...(await investmentsPayload(store, today())), undo: actionId });
+    }),
+  );
+
+  router.put(
+    '/api/investments/:id',
+    handle(async (req, res) => {
+      const { actionId } = await asAction(store, (s) => updateHolding(s, String(req.params.id), bodyOf(req)));
+      await reply(res, actionId);
+    }),
+  );
+
+  router.delete(
+    '/api/investments/:id',
+    handle(async (req, res) => {
+      const { actionId } = await asAction(store, (s) => deleteHolding(s, String(req.params.id)));
+      await reply(res, actionId);
+    }),
+  );
+
+  router.post(
+    '/api/investments/:id/flows',
+    handle(async (req, res) => {
+      const { actionId } = await asAction(store, (s) => addFlow(s, String(req.params.id), bodyOf(req)));
+      await reply(res, actionId, 201);
+    }),
+  );
+
+  router.put(
+    '/api/investments/:id/flows',
+    handle(async (req, res) => {
+      const { key, ...input } = bodyOf(req);
+      if (typeof key !== 'string') throw new LedgerInputError('key is required');
+      const { actionId } = await asAction(store, (s) => updateFlow(s, String(req.params.id), key, input));
+      await reply(res, actionId);
+    }),
+  );
+
+  router.delete(
+    '/api/investments/:id/flows',
+    handle(async (req, res) => {
+      const key = typeof req.query.key === 'string' ? req.query.key : '';
+      if (!key) throw new LedgerInputError('key is required');
+      const { actionId } = await asAction(store, (s) => deleteFlow(s, String(req.params.id), key));
+      await reply(res, actionId);
+    }),
+  );
+
+  router.post(
+    '/api/investments/:id/valuation',
+    handle(async (req, res) => {
+      const { actionId } = await asAction(store, (s) => recordValuation(s, String(req.params.id), bodyOf(req), today()));
+      await reply(res, actionId);
     }),
   );
 
@@ -226,5 +315,12 @@ export function createInvestmentsRouter(options: InvestmentsOptions): Router {
     }),
   );
 
+  router.use('/api/investments', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof LedgerInputError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    next(err);
+  });
   return router;
 }

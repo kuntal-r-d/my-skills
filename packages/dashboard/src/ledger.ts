@@ -14,8 +14,18 @@ import {
   PERIOD_KINDS,
   SATURDAY,
   SOURCES,
-  UNCATEGORISED_ID,
   accountBalances,
+  archiveAccount,
+  asAction,
+  bulkDeleteTransactions,
+  bulkUpdateTransactions,
+  customPeriod,
+  deleteAccountMovingTo,
+  filterTransactions,
+  shiftCustom,
+  spendingReportRange,
+  TRANSACTION_FILTER_KINDS,
+  type ReportPeriod,
   addAccount,
   addCategory,
   addTransaction,
@@ -115,7 +125,7 @@ function presentTransaction(tx: Transaction, ledger: Ledger, cats: Map<string, C
   };
 }
 
-function presentPeriod(p: Period) {
+function presentPeriod(p: Period | ReportPeriod) {
   return { kind: p.kind, start: p.start, end: p.end };
 }
 
@@ -124,20 +134,43 @@ function param(req: Request, name: string): string {
   return typeof v === 'string' ? v.trim() : '';
 }
 
-/** The date range a list or report asks for: ?period=&date=, or ?from=&to=, or everything. */
-function rangeOf(req: Request, today: string, weekStartsOn: number): { period: Period | null; from: string | null; to: string | null } {
+/**
+ * The date range a list or report asks for: ?period=day|week|month|year&date=,
+ * ?period=custom&from=&to= (any From and To), or ?period=all (optionally
+ * bounded by from and to).
+ */
+function rangeOf(
+  req: Request,
+  today: string,
+  weekStartsOn: number,
+): { period: ReportPeriod | null; previous: ReportPeriod | null; next: ReportPeriod | null; from: string | null; to: string | null } {
   const kind = param(req, 'period') || 'month';
   if (kind === 'all') {
     const from = param(req, 'from') || null;
     const to = param(req, 'to') || null;
     if ((from && !isCalendarDate(from)) || (to && !isCalendarDate(to))) throw new LedgerInputError('from and to must be dates, YYYY-MM-DD');
-    return { period: null, from, to };
+    return { period: null, previous: null, next: null, from, to };
   }
-  if (!isPeriodKind(kind)) throw new LedgerInputError(`period must be one of ${[...PERIOD_KINDS, 'all'].join(', ')}`);
+  if (kind === 'custom') {
+    const period = customPeriod(param(req, 'from'), param(req, 'to') || today);
+    return { period, previous: shiftCustom(period, -1), next: shiftCustom(period, 1), from: period.start, to: period.end };
+  }
+  if (!isPeriodKind(kind)) throw new LedgerInputError(`period must be one of ${[...PERIOD_KINDS, 'custom', 'all'].join(', ')}`);
   const date = param(req, 'date') || today;
   if (!isCalendarDate(date)) throw new LedgerInputError('date must be YYYY-MM-DD');
   const period = periodOf(kind, date, weekStartsOn);
-  return { period, from: period.start, to: period.end };
+  return { period, previous: shiftPeriod(period, -1, weekStartsOn), next: shiftPeriod(period, 1, weekStartsOn), from: period.start, to: period.end };
+}
+
+function kindParam(req: Request): string {
+  const kind = param(req, 'kind');
+  if (kind && !(TRANSACTION_FILTER_KINDS as readonly string[]).includes(kind)) throw new LedgerInputError(`kind must be one of ${TRANSACTION_FILTER_KINDS.join(', ')}`);
+  return kind;
+}
+
+function idList(value: unknown): string[] {
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string')) throw new LedgerInputError('ids must be a list of transaction ids');
+  return value as string[];
 }
 
 function errorHandler(err: unknown, _req: Request, res: Response, next: NextFunction): void {
@@ -203,28 +236,19 @@ export function createLedgerRouter(options: LedgerRouterOptions): Router {
       const { ledger } = await readLedger(store);
       const cats = new Map(ledger.categories.map((c) => [c.id, c]));
       const range = rangeOf(req, today(), weekStartsOn);
-      const account = param(req, 'account');
-      const category = param(req, 'category');
-      const source = param(req, 'source');
-      const q = param(req, 'q').toLowerCase();
-      const accountNames = new Map(ledger.accounts.map((a) => [a.id, a.name.toLowerCase()]));
-      const rows = ledger.transactions
-        .filter((t) => (!range.from || t.date >= range.from) && (!range.to || t.date <= range.to))
-        .filter((t) => !account || t.accountId === account)
-        .filter((t) => !category || (category === UNCATEGORISED_ID ? !t.categoryId || !cats.has(t.categoryId) : t.categoryId === category))
-        .filter((t) => !source || t.source === source)
-        .filter((t) => {
-          if (!q) return true;
-          const hay = [t.payee, t.note, t.tags.join(' '), categoryLabel(t.categoryId ? cats.get(t.categoryId) : undefined, cats) ?? '', accountNames.get(t.accountId) ?? '']
-            .join(' ')
-            .toLowerCase();
-          return hay.includes(q);
-        })
-        .sort(compareTransactionsDesc);
+      const rows = filterTransactions(ledger, {
+        from: range.from,
+        to: range.to,
+        accountId: param(req, 'account'),
+        categoryId: param(req, 'category'),
+        kind: kindParam(req),
+        source: param(req, 'source'),
+        q: param(req, 'q'),
+      }).sort(compareTransactionsDesc);
       res.json({
         period: range.period ? presentPeriod(range.period) : null,
-        previous: range.period ? presentPeriod(shiftPeriod(range.period, -1, weekStartsOn)) : null,
-        next: range.period ? presentPeriod(shiftPeriod(range.period, 1, weekStartsOn)) : null,
+        previous: range.previous ? presentPeriod(range.previous) : null,
+        next: range.next ? presentPeriod(range.next) : null,
         from: range.from,
         to: range.to,
         totals: presentTotals(totalsOf(rows, ledger.categories)),
@@ -236,8 +260,8 @@ export function createLedgerRouter(options: LedgerRouterOptions): Router {
   router.post(
     '/api/ledger/transactions',
     handle(async (req, res) => {
-      const rows = await addTransaction(store, (req.body ?? {}) as NewTransactionInput);
-      res.status(201).json({ ids: rows.map((r) => r.id) });
+      const { result: rows, actionId } = await asAction(store, (s) => addTransaction(s, (req.body ?? {}) as NewTransactionInput));
+      res.status(201).json({ ids: rows.map((r) => r.id), undo: actionId });
     }),
   );
 
@@ -247,79 +271,127 @@ export function createLedgerRouter(options: LedgerRouterOptions): Router {
       const body = (req.body ?? {}) as { ids?: unknown; categoryId?: unknown };
       if (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== 'string')) throw new LedgerInputError('ids must be a list of transaction ids');
       const categoryId = typeof body.categoryId === 'string' && body.categoryId !== '' ? body.categoryId : null;
-      const changed = await recategorise(store, body.ids as string[], categoryId);
-      res.json({ changed });
+      const { result: changed, actionId } = await asAction(store, (s) => recategorise(s, body.ids as string[], categoryId));
+      res.json({ changed, undo: actionId });
+    }),
+  );
+
+  router.post(
+    '/api/ledger/transactions/bulk',
+    handle(async (req, res) => {
+      const body = (req.body ?? {}) as { ids?: unknown; set?: unknown };
+      const set = (body.set && typeof body.set === 'object' ? body.set : {}) as Record<string, unknown>;
+      const { result, actionId } = await asAction(store, (s) => bulkUpdateTransactions(s, idList(body.ids), set));
+      res.json({ changed: result, undo: actionId });
+    }),
+  );
+
+  router.post(
+    '/api/ledger/transactions/bulk-delete',
+    handle(async (req, res) => {
+      const { result, actionId } = await asAction(store, (s) => bulkDeleteTransactions(s, idList((req.body ?? {}).ids)));
+      res.json({ deleted: result, undo: actionId });
+    }),
+  );
+
+  router.post(
+    '/api/ledger/accounts/:id/archive',
+    handle(async (req, res) => {
+      const archived = (req.body ?? {}).archived !== false;
+      const { actionId } = await asAction(store, (s) => archiveAccount(s, String(req.params.id), archived));
+      res.json({ archived, undo: actionId });
     }),
   );
 
   router.put(
     '/api/ledger/transactions/:id',
     handle(async (req, res) => {
-      const rows = await updateTransaction(store, String(req.params.id), req.body ?? {});
-      res.json({ ids: rows.map((r) => r.id) });
+      const { result: rows, actionId } = await asAction(store, (s) => updateTransaction(s, String(req.params.id), req.body ?? {}));
+      res.json({ ids: rows.map((r) => r.id), undo: actionId });
     }),
   );
 
   router.delete(
     '/api/ledger/transactions/:id',
     handle(async (req, res) => {
-      res.json({ deleted: await deleteTransaction(store, String(req.params.id)) });
+      const { result, actionId } = await asAction(store, (s) => deleteTransaction(s, String(req.params.id)));
+      res.json({ deleted: result, undo: actionId });
     }),
   );
 
   router.post(
     '/api/ledger/accounts',
     handle(async (req, res) => {
-      res.status(201).json({ id: (await addAccount(store, req.body ?? {})).id });
+      const { result, actionId } = await asAction(store, (s) => addAccount(s, req.body ?? {}));
+      res.status(201).json({ id: result.id, undo: actionId });
     }),
   );
 
   router.put(
     '/api/ledger/accounts/:id',
     handle(async (req, res) => {
-      res.json({ id: (await updateAccount(store, String(req.params.id), req.body ?? {})).id });
+      const { result, actionId } = await asAction(store, (s) => updateAccount(s, String(req.params.id), req.body ?? {}));
+      res.json({ id: result.id, undo: actionId });
     }),
   );
 
   router.delete(
     '/api/ledger/accounts/:id',
     handle(async (req, res) => {
-      await deleteAccount(store, String(req.params.id));
-      res.json({ deleted: 1 });
+      const moveTo = param(req, 'moveTo');
+      const id = String(req.params.id);
+      const { result, actionId } = await asAction(store, async (s) => {
+        if (moveTo) return deleteAccountMovingTo(s, id, moveTo);
+        await deleteAccount(s, id);
+        return 0;
+      });
+      res.json({ deleted: 1, moved: result, undo: actionId });
     }),
   );
 
   router.post(
     '/api/ledger/categories',
     handle(async (req, res) => {
-      res.status(201).json({ id: (await addCategory(store, req.body ?? {})).id });
+      const { result, actionId } = await asAction(store, (s) => addCategory(s, req.body ?? {}));
+      res.status(201).json({ id: result.id, undo: actionId });
     }),
   );
 
   router.put(
     '/api/ledger/categories/:id',
     handle(async (req, res) => {
-      res.json({ id: (await updateCategory(store, String(req.params.id), req.body ?? {})).id });
+      const { result, actionId } = await asAction(store, (s) => updateCategory(s, String(req.params.id), req.body ?? {}));
+      res.json({ id: result.id, undo: actionId });
     }),
   );
 
   router.delete(
     '/api/ledger/categories/:id',
     handle(async (req, res) => {
-      await deleteCategory(store, String(req.params.id));
-      res.json({ deleted: 1 });
+      const { actionId } = await asAction(store, (s) => deleteCategory(s, String(req.params.id)));
+      res.json({ deleted: 1, undo: actionId });
     }),
   );
 
   router.get(
     '/api/spending',
     handle(async (req, res) => {
-      const { ledger } = await readLedger(store);
+      const { ledger: full } = await readLedger(store);
       const kind = param(req, 'period') || 'month';
-      if (!isPeriodKind(kind)) throw new LedgerInputError(`period must be one of ${PERIOD_KINDS.join(', ')}`);
-      const date = param(req, 'date') || today();
-      if (!isCalendarDate(date)) throw new LedgerInputError('date must be YYYY-MM-DD');
-      const r = spendingReport(ledger, kind, date, weekStartsOn);
+      // The filters narrow the transactions; the period is chosen by the report.
+      const ledger = {
+        ...full,
+        transactions: filterTransactions(full, { accountId: param(req, 'account'), categoryId: param(req, 'category'), kind: kindParam(req), q: param(req, 'q') }),
+      };
+      let r;
+      if (kind === 'custom') {
+        r = spendingReportRange(ledger, param(req, 'from'), param(req, 'to') || today(), weekStartsOn);
+      } else {
+        if (!isPeriodKind(kind)) throw new LedgerInputError(`period must be one of ${[...PERIOD_KINDS, 'custom'].join(', ')}`);
+        const date = param(req, 'date') || today();
+        if (!isCalendarDate(date)) throw new LedgerInputError('date must be YYYY-MM-DD');
+        r = spendingReport(ledger, kind, date, weekStartsOn);
+      }
       const categoryLine = (c: (typeof r.expenseCategories)[number]) => ({
         categoryId: c.categoryId,
         name: c.name,
@@ -360,7 +432,8 @@ export function createLedgerRouter(options: LedgerRouterOptions): Router {
           categories: r.biggestChanges.categories.map(growth),
           payees: r.biggestChanges.payees.map(growth),
         },
-        empty: ledger.transactions.length === 0,
+        empty: full.transactions.length === 0,
+        filtered: ledger.transactions.length !== full.transactions.length,
       });
     }),
   );

@@ -8,10 +8,22 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { join } from 'node:path';
 import {
+  EARLIEST_FETCH_FROM,
   INSTITUTION_LABELS,
   LedgerInputError,
+  SENDER_PARSERS,
+  TRANSACTION_FILTER_KINDS,
   acceptItems,
   addRule,
+  asAction,
+  decidedItems,
+  fetchPeriod,
+  planPeriodFetch,
+  restoreSkipped,
+  sendBackToReview,
+  splitItem,
+  updateRule,
+  type PeriodFetchReport,
   createAccountForItem,
   deleteRule,
   editItems,
@@ -41,13 +53,23 @@ export interface AlertsRouterOptions {
   publicDir: string;
   /** Injectable for tests: the sync job itself. */
   sync?: typeof syncAlerts;
+  /** Injectable for tests: the period fetch. */
+  fetch?: typeof fetchPeriod;
+  /** The pacing the time estimate uses (calls a minute); finance.config.json's, else 20. */
+  callsPerMinute?: number;
 }
 
 interface JobState {
   running: boolean;
+  /** What is running or ran last: the forward sync or a period fetch. */
+  kind: 'sync' | 'period' | null;
   startedAt: string | null;
   progress: SyncProgress | null;
-  last: SyncReport | null;
+  last: SyncReport | PeriodFetchReport | null;
+  /** The period being fetched, with its plan. */
+  period: { from: string; to: string; senders: string[]; includeSkipped: boolean; windows: number; seconds: number } | null;
+  cancelRequested: boolean;
+  windowsDone: number;
 }
 
 function presentProgress(p: SyncProgress | null) {
@@ -114,11 +136,83 @@ function edits(value: unknown): Record<string, ItemEdit> {
   return value as Record<string, ItemEdit>;
 }
 
+function isDate(v: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+}
+
+interface RowFilter {
+  from: string | null;
+  to: string | null;
+  account: string | null;
+  category: string | null;
+  kind: string | null;
+  q: string | null;
+}
+
+function q(req: Request, name: string): string | null {
+  const v = req.query[name];
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
+
+/** The review list filters: From and To, account, category, kind and text, like every money list. */
+function filterOf(req: Request): RowFilter {
+  const f = { from: q(req, 'from'), to: q(req, 'to'), account: q(req, 'account'), category: q(req, 'category'), kind: q(req, 'kind'), q: q(req, 'q') };
+  if ((f.from && !isDate(f.from)) || (f.to && !isDate(f.to))) throw new LedgerInputError('from and to must be dates, YYYY-MM-DD');
+  if (f.kind && !(TRANSACTION_FILTER_KINDS as readonly string[]).includes(f.kind)) throw new LedgerInputError(`kind must be one of ${TRANSACTION_FILTER_KINDS.join(', ')}`);
+  return f;
+}
+
+type CatMap = Map<string, { kind: string; name: string }>;
+
+function kindOf(item: ReviewItem, categoryId: string | null, cats: CatMap): string {
+  const c = categoryId ? cats.get(categoryId) : undefined;
+  if (c?.kind === 'transfer' || item.kind === 'transfer') return 'transfer';
+  return item.direction === 'in' ? 'income' : 'expense';
+}
+
+function itemMatches(item: ReviewItem, f: RowFilter, cats: CatMap, accountId: string | null = item.accountId, categoryId: string | null = item.categoryId, accountName = ''): boolean {
+  if (f.from && (!item.date || item.date < f.from)) return false;
+  if (f.to && (!item.date || item.date > f.to)) return false;
+  if (f.account && accountId !== f.account) return false;
+  if (f.category && (f.category === 'uncategorised' ? categoryId : categoryId !== f.category)) return false;
+  if (f.kind && kindOf(item, categoryId, cats) !== f.kind) return false;
+  if (f.q) {
+    const hay = [item.payee, item.note, item.parsed?.description ?? '', INSTITUTION_LABELS[item.institution], accountName, categoryId ? (cats.get(categoryId)?.name ?? '') : '']
+      .join(' ')
+      .toLowerCase();
+    if (!hay.includes(f.q.toLowerCase())) return false;
+  }
+  return true;
+}
+
+function rowMatches(r: QueueRow, f: RowFilter, accountNames: Map<string, string>, cats: CatMap): boolean {
+  return itemMatches(r.item, f, cats, r.accountId, r.categoryId, r.accountId ? (accountNames.get(r.accountId) ?? '') : '');
+}
+
+function presentDecided(i: ReviewItem, accountNames: Map<string, string>) {
+  return {
+    id: i.id,
+    status: i.status,
+    institutionLabel: INSTITUTION_LABELS[i.institution],
+    accountTail: i.parsed?.accountTail ?? null,
+    date: i.date,
+    payee: i.payee,
+    description: i.parsed?.description ?? '',
+    direction: i.direction,
+    amount: i.amountMinor === null ? null : money(i.amountMinor),
+    accountName: i.accountId ? (accountNames.get(i.accountId) ?? null) : null,
+    decidedAt: i.decidedAt,
+    transactionCount: i.transactionIds.length,
+  };
+}
+
 export function createAlertsRouter(options: AlertsRouterOptions): Router {
   const router = Router();
   const { store, client } = options;
   const run = options.sync ?? syncAlerts;
-  const job: JobState = { running: false, startedAt: null, progress: null, last: null };
+  const runPeriod = options.fetch ?? fetchPeriod;
+  const callsPerMinute = options.callsPerMinute ?? 20;
+  const job: JobState = { running: false, kind: null, startedAt: null, progress: null, last: null, period: null, cancelRequested: false, windowsDone: 0 };
 
   router.get('/review', (_req: Request, res: Response) => {
     res.sendFile(join(options.publicDir, 'review.html'));
@@ -126,24 +220,42 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
 
   const jobPayload = () => ({
     running: job.running,
+    kind: job.kind,
     startedAt: job.startedAt,
     progress: presentProgress(job.progress),
     last: job.last,
+    period: job.period ? { ...job.period, windowsDone: job.windowsDone } : null,
+    cancelRequested: job.cancelRequested,
   });
 
   router.get(
     '/api/alerts',
-    handle(async (_req, res) => {
+    handle(async (req, res) => {
       const read = await store.readAll();
       const queue = queueOf(read);
       const accountNames = new Map(queue.view.ledger.accounts.map((a) => [a.id, a.name]));
+      const f = filterOf(req);
+      const cats = new Map(queue.view.ledger.categories.map((c) => [c.id, c]));
+      const rows = queue.rows.filter((r) => rowMatches(r, f, accountNames, cats));
+      const decided = (status: 'accepted' | 'skipped') =>
+        decidedItems(read, status, 200)
+          .filter((i) => itemMatches(i, f, cats))
+          .map((i) => presentDecided(i, accountNames));
       res.json({
-        rows: queue.rows.map((r) => presentRow(r, accountNames)),
+        rows: rows.map((r) => presentRow(r, accountNames)),
         warnings: queue.warnings.map(presentWarning),
         counts: queue.counts,
+        shown: rows.length,
+        filter: f,
+        accepted: decided('accepted'),
+        skipped: decided('skipped'),
         rules: queue.rules,
-        accounts: queue.view.ledger.accounts.map((a) => ({ id: a.id, name: a.name, institution: a.institution, kind: a.kind, last4: a.last4 })),
+        accounts: queue.view.ledger.accounts.map((a) => ({ id: a.id, name: a.name, institution: a.institution, kind: a.kind, last4: a.last4, archived: a.archived === true })),
         categories: queue.view.ledger.categories.map((c) => ({ id: c.id, name: c.name, kind: c.kind, parentId: c.parentId })),
+        senders: SENDER_PARSERS.map((p) => ({ id: p.id, label: p.label, institution: p.institution })),
+        cursors: entitiesOf<SyncCursor>(read.state, 'syncCursor').map((c) => ({ senderId: c.senderId, syncedThrough: c.syncedThrough, updatedAt: c.updatedAt })),
+        earliestFrom: EARLIEST_FETCH_FROM,
+        callsPerMinute,
         lastSync: lastAlertSync(entitiesOf<SyncCursor>(read.state, 'syncCursor')),
         job: jobPayload(),
         store: { waiting: read.sync.outbox, offline: read.sync.offline },
@@ -159,12 +271,15 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
     '/api/alerts/sync',
     handle(async (req, res) => {
       if (job.running) {
-        res.status(409).json({ error: 'a sync is already running', ...jobPayload() });
+        res.status(409).json({ error: 'a Gmail read is already running', ...jobPayload() });
         return;
       }
       const since = typeof body(req).since === 'string' && body(req).since !== '' ? String(body(req).since) : undefined;
       if (since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new LedgerInputError('since must be YYYY-MM-DD');
       job.running = true;
+      job.kind = 'sync';
+      job.period = null;
+      job.cancelRequested = false;
       job.startedAt = new Date().toISOString();
       job.progress = null;
       // The job runs in the background; the page polls GET /api/alerts/sync.
@@ -187,24 +302,138 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
     }),
   );
 
+  const periodBody = (req: Request) => {
+    const b = body(req);
+    const from = typeof b.from === 'string' ? b.from : '';
+    const to = typeof b.to === 'string' ? b.to : '';
+    if (!isDate(from) || !isDate(to)) throw new LedgerInputError('from and to must be dates, YYYY-MM-DD');
+    if (from > to) throw new LedgerInputError('from must not be after to');
+    const senders = b.senders === undefined || b.senders === null ? [] : b.senders;
+    if (!Array.isArray(senders) || senders.some((x) => typeof x !== 'string' || !SENDER_PARSERS.some((p) => p.id === x))) {
+      throw new LedgerInputError('senders must be a list of sender ids');
+    }
+    return { from, to, senders: senders as string[], includeSkipped: b.includeSkipped === true };
+  };
+
+  router.post(
+    '/api/alerts/fetch/plan',
+    handle(async (req, res) => {
+      const p = periodBody(req);
+      res.json(planPeriodFetch(p.from, p.to, p.senders.length || SENDER_PARSERS.length, callsPerMinute));
+    }),
+  );
+
+  router.post(
+    '/api/alerts/fetch',
+    handle(async (req, res) => {
+      if (job.running) {
+        res.status(409).json({ error: 'a Gmail read is already running', ...jobPayload() });
+        return;
+      }
+      const p = periodBody(req);
+      const plan = planPeriodFetch(p.from, p.to, p.senders.length || SENDER_PARSERS.length, callsPerMinute);
+      job.running = true;
+      job.kind = 'period';
+      job.startedAt = new Date().toISOString();
+      job.progress = null;
+      job.cancelRequested = false;
+      job.windowsDone = 0;
+      job.period = { ...p, windows: plan.windows, seconds: plan.seconds };
+      runPeriod({
+        store,
+        client,
+        from: p.from,
+        to: p.to,
+        senders: p.senders,
+        includeSkipped: p.includeSkipped,
+        accountId: options.accountId ?? null,
+        shouldStop: () => job.cancelRequested,
+        onProgress: (prog) => {
+          job.progress = prog;
+          if (typeof prog.windowsDone === 'number') job.windowsDone = prog.windowsDone;
+          if (typeof prog.windowsTotal === 'number' && job.period) job.period.windows = prog.windowsTotal;
+        },
+      })
+        .then((report) => {
+          job.last = report;
+          job.windowsDone = report.windows.done;
+          const t = report.totals;
+          console.log(
+            `Investment Buddy: Gmail period fetch ${report.status} in ${report.seconds}s: ${t.messages} messages, ${t.queued} rows queued, ${t.alreadySeen} already had, ${t.restored} brought back`,
+          );
+        })
+        .catch((err: unknown) => {
+          job.last = null;
+          console.warn(`Investment Buddy: Gmail period fetch stopped: ${err instanceof Error ? err.message : 'unknown error'}`);
+        })
+        .finally(() => {
+          job.running = false;
+        });
+      res.status(202).json(jobPayload());
+    }),
+  );
+
+  router.post('/api/alerts/cancel', (_req: Request, res: Response) => {
+    if (job.running && job.kind === 'period') job.cancelRequested = true;
+    res.json(jobPayload());
+  });
+
+  router.post(
+    '/api/alerts/send-back',
+    handle(async (req, res) => {
+      const { result, actionId } = await asAction(store, (s) => sendBackToReview(s, ids(body(req).ids)));
+      res.json({ ...result, undo: actionId });
+    }),
+  );
+
+  router.post(
+    '/api/alerts/restore',
+    handle(async (req, res) => {
+      const { result, actionId } = await asAction(store, (s) => restoreSkipped(s, ids(body(req).ids)));
+      res.json({ restored: result, undo: actionId });
+    }),
+  );
+
+  router.post(
+    '/api/alerts/:id/split',
+    handle(async (req, res) => {
+      const b = body(req);
+      if (!Array.isArray(b.parts)) throw new LedgerInputError('parts must be a list');
+      const edit = b.edit && typeof b.edit === 'object' && !Array.isArray(b.edit) ? (b.edit as ItemEdit) : {};
+      const { result, actionId } = await asAction(store, (s) => splitItem(s, String(req.params.id), b.parts as never[], edit));
+      res.json({ ...result, undo: actionId });
+    }),
+  );
+
+  router.put(
+    '/api/alerts/rules/:id',
+    handle(async (req, res) => {
+      const { result, actionId } = await asAction(store, (s) => updateRule(s, String(req.params.id), body(req)));
+      res.json({ ...result, undo: actionId });
+    }),
+  );
+
   router.post(
     '/api/alerts/accept',
     handle(async (req, res) => {
-      res.json(await acceptItems(store, ids(body(req).ids), edits(body(req).edits)));
+      const { result, actionId } = await asAction(store, (s) => acceptItems(s, ids(body(req).ids), edits(body(req).edits)));
+      res.json({ ...result, undo: actionId });
     }),
   );
 
   router.post(
     '/api/alerts/skip',
     handle(async (req, res) => {
-      res.json(await skipItems(store, ids(body(req).ids)));
+      const { result, actionId } = await asAction(store, (s) => skipItems(s, ids(body(req).ids)));
+      res.json({ ...result, undo: actionId });
     }),
   );
 
   router.post(
     '/api/alerts/edit',
     handle(async (req, res) => {
-      res.json({ edited: await editItems(store, edits(body(req).edits)) });
+      const { result, actionId } = await asAction(store, (s) => editItems(s, edits(body(req).edits)));
+      res.json({ edited: result, undo: actionId });
     }),
   );
 
@@ -213,7 +442,8 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
     handle(async (req, res) => {
       const accountId = body(req).accountId;
       if (typeof accountId !== 'string' || !accountId) throw new LedgerInputError('accountId is required');
-      res.json({ mapped: await mapAccount(store, String(req.params.id), accountId) });
+      const { result, actionId } = await asAction(store, (s) => mapAccount(s, String(req.params.id), accountId));
+      res.json({ mapped: result, undo: actionId });
     }),
   );
 
@@ -227,15 +457,16 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
   router.post(
     '/api/alerts/rules',
     handle(async (req, res) => {
-      res.status(201).json(await addRule(store, body(req)));
+      const { result, actionId } = await asAction(store, (s) => addRule(s, body(req)));
+      res.status(201).json({ ...result, undo: actionId });
     }),
   );
 
   router.delete(
     '/api/alerts/rules/:id',
     handle(async (req, res) => {
-      await deleteRule(store, String(req.params.id));
-      res.json({ deleted: 1 });
+      const { actionId } = await asAction(store, (s) => deleteRule(s, String(req.params.id)));
+      res.json({ deleted: 1, undo: actionId });
     }),
   );
 

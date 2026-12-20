@@ -192,7 +192,7 @@ describe('review screen', () => {
       expect(rule.status).toBe(201);
       expect((await call('POST', '/api/alerts/rules', { contains: '', categoryId: 'cat-expense-housing' })).status).toBe(400);
       expect((await call('POST', '/api/alerts/sync', { since: 'yesterday' })).status).toBe(400);
-      expect((await call('DELETE', `/api/alerts/rules/${rule.body.id}`)).body).toEqual({ deleted: 1 });
+      expect((await call('DELETE', `/api/alerts/rules/${rule.body.id}`)).body).toMatchObject({ deleted: 1 });
       expect((await call('DELETE', `/api/alerts/rules/${rule.body.id}`)).status).toBe(404);
     });
   });

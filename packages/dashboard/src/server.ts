@@ -123,6 +123,7 @@ import {
 import { createInvestmentsRouter, openDashboardStore } from './investments.js';
 import { createLedgerRouter } from './ledger.js';
 import { createAlertsRouter } from './alerts.js';
+import { createRecordsRouter } from './records.js';
 import { defaultFinanceHome, loadOrCreateConfig } from '@stock-buddy/finance';
 
 loadEnv();
@@ -138,7 +139,16 @@ const finance = openDashboardStore(financeHome);
 const financeStore = finance.store;
 app.use(createInvestmentsRouter({ store: financeStore, publicDir }));
 app.use(createLedgerRouter({ store: financeStore, publicDir, weekStartsOn: loadOrCreateConfig(financeHome).weekStartsOn }));
-app.use(createAlertsRouter({ store: financeStore, client: finance.client, accountId: finance.config.connector?.accountId ?? null, publicDir }));
+app.use(
+  createAlertsRouter({
+    store: financeStore,
+    client: finance.client,
+    accountId: finance.config.connector?.accountId ?? null,
+    publicDir,
+    callsPerMinute: finance.config.pacing?.callsPerMinute,
+  }),
+);
+app.use(createRecordsRouter({ store: financeStore }));
 
 const discoverCache = new Map<string, { at: number; data: Record<string, unknown> }>();
 const DISCOVER_TTL_MS = 60 * 60 * 1000;

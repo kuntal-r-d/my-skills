@@ -191,10 +191,10 @@ describe('ledger API', () => {
 
       const edit = await call('PUT', `/api/ledger/transactions/${grocer.id}`, { date: '2026-03-14', accountId: bank, amount: '999.99', direction: 'out', categoryId: 'cat-expense-food-and-groceries', payee: 'Corner Grocer' });
       expect(edit.status).toBe(200);
-      expect((await call('DELETE', `/api/ledger/transactions/${cafe.id}`)).body).toEqual({ deleted: 1 });
-      expect((await call('DELETE', `/api/ledger/transactions/${leg.id}`)).body).toEqual({ deleted: 2 });
+      expect((await call('DELETE', `/api/ledger/transactions/${cafe.id}`)).body).toMatchObject({ deleted: 1 });
+      expect((await call('DELETE', `/api/ledger/transactions/${leg.id}`)).body).toMatchObject({ deleted: 2 });
       const re = await call('POST', '/api/ledger/transactions/recategorise', { ids: [grocer.id], categoryId: 'cat-expense-shopping' });
-      expect(re.body).toEqual({ changed: 1 });
+      expect(re.body).toMatchObject({ changed: 1 });
       snapshot = (await call('GET', '/api/ledger/transactions?period=all')).body;
     });
     store.clearCache();

@@ -65,6 +65,9 @@ export interface SyncProgress {
   pacing: PacingStatus | null;
   /** Set while waiting out a Google rate limit. */
   waitingMs: number | null;
+  /** Period fetch only: windows finished so far, of `windowsTotal`. */
+  windowsDone?: number;
+  windowsTotal?: number;
 }
 
 export interface SyncReport {
@@ -427,7 +430,17 @@ export async function fetchPeriod(options: PeriodFetchOptions): Promise<PeriodFe
         const from = new Date(t).toISOString();
         const to = new Date(Math.min(t + windowMs, end)).toISOString();
         const progress = (waitingMs: number | null = null) =>
-          options.onProgress?.({ senderId: parser.id, label: parser.label, windowFrom: from, windowTo: to, counts: { ...counts }, pacing: client.pacing?.() ?? null, waitingMs });
+          options.onProgress?.({
+            senderId: parser.id,
+            label: parser.label,
+            windowFrom: from,
+            windowTo: to,
+            counts: { ...counts },
+            pacing: client.pacing?.() ?? null,
+            waitingMs,
+            windowsDone: done,
+            windowsTotal: total,
+          });
         progress();
         const messages = await readWindow(client, parser, accountId, from, to, waits, sleep, progress);
         const windowCounts = zero();
@@ -469,7 +482,17 @@ export async function fetchPeriod(options: PeriodFetchOptions): Promise<PeriodFe
         add(counts, windowCounts);
         done += 1;
       }
-      options.onProgress?.({ senderId: parser.id, label: parser.label, windowFrom: new Date(end).toISOString(), windowTo: new Date(end).toISOString(), counts: { ...counts }, pacing: client.pacing?.() ?? null, waitingMs: null });
+      options.onProgress?.({
+        senderId: parser.id,
+        label: parser.label,
+        windowFrom: new Date(end).toISOString(),
+        windowTo: new Date(end).toISOString(),
+        counts: { ...counts },
+        pacing: client.pacing?.() ?? null,
+        waitingMs: null,
+        windowsDone: done,
+        windowsTotal: total,
+      });
     }
   } catch (err) {
     if (err instanceof ConnectorError) return report(err.kind === 'rate-limited' ? 'paused' : 'failed', err.message);
