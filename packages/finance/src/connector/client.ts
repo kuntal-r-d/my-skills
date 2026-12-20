@@ -11,6 +11,11 @@
  *   free slot). On QUOTA_EXCEEDED or HTTP 429 the client backs off: no call is
  *   made for 30 seconds, doubling on each further refusal, capped at 5 minutes,
  *   and reset by the next success.
+ * - Priority: the Drive refresh behind the pages calls at `high` priority, the
+ *   Gmail sync at `low` (`withPriority`). Both share the one budget, but a low
+ *   call never takes a slot while a high call is waiting, and low calls leave
+ *   `reservedForHigh` slots of every minute free, so the pages' refresh is
+ *   never stuck behind a long Gmail read.
  * - The bearer token is read at call time (CONNECTOR_MCP_TOKEN, else the
  *   macOS keychain item connector-mcp / http-api-token), kept in memory only,
  *   and never appears in an error message.
@@ -28,13 +33,23 @@ export interface PacingOptions {
   callsPerMinute: number;
   backoffStartMs: number;
   backoffMaxMs: number;
+  /** Slots of each minute that low-priority calls (the Gmail sync) leave free for high-priority ones. */
+  reservedForHigh: number;
 }
 
 export const DEFAULT_PACING: PacingOptions = {
   callsPerMinute: 20,
   backoffStartMs: 30_000,
   backoffMaxMs: 300_000,
+  reservedForHigh: 3,
 };
+
+export type CallPriority = 'high' | 'low';
+
+export interface CallOptions {
+  /** Default `high`. */
+  priority?: CallPriority;
+}
 
 export type ConnectorErrorKind =
   | 'refused' // this client will not make the call (host or tool not allowed)
@@ -56,18 +71,25 @@ export class ConnectorError extends Error {
 }
 
 export interface ConnectorClient {
-  call<T = Record<string, unknown>>(tool: ConnectorTool, args: Record<string, unknown>): Promise<T>;
+  call<T = Record<string, unknown>>(tool: ConnectorTool, args: Record<string, unknown>, options?: CallOptions): Promise<T>;
 }
 
 export interface PacingStatus {
   callsInLastMinute: number;
   backoffMs: number;
   blockedUntil: number | null;
+  /** High-priority calls waiting for a slot. */
+  highWaiting: number;
 }
 
 export interface PacedConnectorClient extends ConnectorClient {
   pacing(): PacingStatus;
+  /** The same client and budget, with every call made at this priority unless the call says otherwise. */
+  withPriority(priority: CallPriority): PacedConnectorClient;
 }
+
+/** How long a low-priority call waits before looking again while high-priority calls go first. */
+const LOW_PRIORITY_POLL_MS = 250;
 
 export type TokenProvider = () => Promise<string>;
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{
@@ -83,6 +105,11 @@ export interface ConnectorClientOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
+}
+
+/** Calls a minute a low-priority caller (the Gmail sync) may make: the budget less the reserved slots, at least one. */
+export function gmailCallsPerMinute(pacing: PacingOptions): number {
+  return Math.max(1, pacing.callsPerMinute - Math.floor(pacing.reservedForHigh));
 }
 
 /** Refuses anything but http(s) on 127.0.0.1 or localhost. Returns the base URL without a trailing slash. */
@@ -156,6 +183,9 @@ export function createConnectorClient(options: ConnectorClientOptions = {}): Pac
   const base = assertLoopback(options.baseUrl ?? DEFAULT_CONNECTOR_URL);
   const pacing: PacingOptions = { ...DEFAULT_PACING, ...options.pacing };
   if (!(pacing.callsPerMinute >= 1)) throw new Error('callsPerMinute must be at least 1');
+  if (!(pacing.reservedForHigh >= 0)) throw new Error('reservedForHigh must not be negative');
+  // Low-priority calls may use this many slots a minute; never fewer than one.
+  const lowLimit = gmailCallsPerMinute(pacing);
   const tokenOf = options.token ?? defaultTokenProvider();
   const doFetch: FetchLike = options.fetch ?? ((url, init) => fetch(url, init));
   const now = options.now ?? (() => Date.now());
@@ -165,20 +195,43 @@ export function createConnectorClient(options: ConnectorClientOptions = {}): Pac
   const recent: number[] = [];
   let backoffMs = 0;
   let blockedUntil: number | null = null;
+  let highWaiting = 0;
 
   function prune(t: number): void {
     while (recent.length && recent[0] <= t - 60_000) recent.shift();
   }
 
-  async function takeSlot(): Promise<void> {
+  async function takeHighSlot(): Promise<void> {
+    highWaiting += 1;
+    try {
+      for (;;) {
+        const t = now();
+        prune(t);
+        if (recent.length < pacing.callsPerMinute) {
+          recent.push(t);
+          return;
+        }
+        await sleep(recent[0] + 60_000 - t);
+      }
+    } finally {
+      highWaiting -= 1;
+    }
+  }
+
+  async function takeLowSlot(): Promise<void> {
     for (;;) {
       const t = now();
       prune(t);
-      if (recent.length < pacing.callsPerMinute) {
+      if (highWaiting === 0 && recent.length < lowLimit) {
         recent.push(t);
         return;
       }
-      await sleep(recent[0] + 60_000 - t);
+      if (highWaiting > 0) {
+        await sleep(LOW_PRIORITY_POLL_MS);
+      } else {
+        // The slot that frees up first for a low call: the (len - lowLimit)th oldest call leaving the window.
+        await sleep(recent[recent.length - lowLimit] + 60_000 - t);
+      }
     }
   }
 
@@ -193,7 +246,7 @@ export function createConnectorClient(options: ConnectorClientOptions = {}): Pac
     });
   }
 
-  async function call<T>(tool: ConnectorTool, args: Record<string, unknown>): Promise<T> {
+  async function call<T>(tool: ConnectorTool, args: Record<string, unknown>, options: CallOptions = {}): Promise<T> {
     if (!(ALLOWED_TOOLS as readonly string[]).includes(tool)) {
       throw new ConnectorError('refused', `Investment Buddy does not call the connector tool "${String(tool)}"`, { tool });
     }
@@ -204,7 +257,8 @@ export function createConnectorClient(options: ConnectorClientOptions = {}): Pac
         retryAfterMs: blockedUntil - now(),
       });
     }
-    await takeSlot();
+    if (options.priority === 'low') await takeLowSlot();
+    else await takeHighSlot();
     const token = await tokenOf();
     let status: number;
     let text: string;
@@ -244,11 +298,24 @@ export function createConnectorClient(options: ConnectorClientOptions = {}): Pac
     return body.result as T;
   }
 
-  return {
-    call,
-    pacing: () => {
-      prune(now());
-      return { callsInLastMinute: recent.length, backoffMs, blockedUntil: blockedUntil !== null && now() < blockedUntil ? blockedUntil : null };
-    },
+  const pacingStatus = (): PacingStatus => {
+    prune(now());
+    return {
+      callsInLastMinute: recent.length,
+      backoffMs,
+      blockedUntil: blockedUntil !== null && now() < blockedUntil ? blockedUntil : null,
+      highWaiting,
+    };
   };
+
+  function view(priority: CallPriority): PacedConnectorClient {
+    return {
+      call: <T>(tool: ConnectorTool, args: Record<string, unknown>, options: CallOptions = {}) =>
+        call<T>(tool, args, { priority: options.priority ?? priority }),
+      pacing: pacingStatus,
+      withPriority: view,
+    };
+  }
+
+  return view('high');
 }
