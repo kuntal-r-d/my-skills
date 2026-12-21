@@ -57,6 +57,18 @@ export interface ReviewItem {
   queuedAt: string;
   decidedAt: string | null;
   transactionIds: string[];
+  /**
+   * Set when the row was linked to a transaction entered by hand rather than
+   * booked: that transaction carries the row's sourceRef and nothing new was
+   * written. Sending the row back unlinks it instead of deleting it.
+   */
+  linked?: boolean;
+}
+
+/** Settings the queue needs from finance.config.json. */
+export interface AlertSettings {
+  /** The account Universal Pension contributions are paid from; unset means every receipt asks for it. */
+  pensionFundingAccountId?: string | null;
 }
 
 export interface Rule {
@@ -134,6 +146,7 @@ const INSTITUTION_WORDS: Record<Institution, RegExp> = {
   mtb: /mutual\s*trust|\bmtb\b/i,
   city: /\bcity\b|citytouch/i,
   ebl: /eastern\s*bank|\bebl\b/i,
+  upension: /universal\s*pension|upension|pension\s*authority/i,
 };
 
 export const INSTITUTION_LABELS: Record<Institution, string> = {
@@ -142,6 +155,7 @@ export const INSTITUTION_LABELS: Record<Institution, string> = {
   mtb: 'Mutual Trust Bank',
   city: 'City Bank',
   ebl: 'Eastern Bank',
+  upension: 'Universal Pension',
 };
 
 /** Accounts carry `alertKeys` ("<institution>:<tail>") once Kuntal maps an alert to them. */
@@ -153,7 +167,8 @@ export function alertKey(institution: Institution, tail: string): string {
 
 export interface AccountMatch {
   accountId: string | null;
-  reason: 'mapped' | 'matched' | 'chosen' | 'none' | 'several' | 'no-number';
+  /** `setting`: the pension funding account; `no-funding`: a pension receipt while that setting is unset. */
+  reason: 'mapped' | 'matched' | 'chosen' | 'none' | 'several' | 'no-number' | 'setting' | 'no-funding';
 }
 
 /** The account an alert row belongs to: by an earlier mapping, else institution plus the visible last digits. */
@@ -173,6 +188,27 @@ export function matchAccount(item: Pick<ReviewItem, 'institution' | 'parsed'>, a
   );
   if (found.length === 1) return { accountId: found[0].id, reason: 'matched' };
   return { accountId: null, reason: found.length > 1 ? 'several' : 'none' };
+}
+
+/** A pension receipt is paid from the funding account in the settings, never a guess. */
+export function matchPensionFunding(settings: AlertSettings, accounts: readonly Account[]): AccountMatch {
+  const id = settings.pensionFundingAccountId ?? null;
+  if (id && accounts.some((a) => a.id === id)) return { accountId: id, reason: 'setting' };
+  return { accountId: null, reason: 'no-funding' };
+}
+
+export const PENSION_ACCOUNT_NAME = 'Universal Pension';
+/** The scheme opened on 2023-08-17; an account created for it opens then, so every contribution counts in its balance. */
+export const PENSION_ACCOUNT_OPENING = '2023-08-17';
+
+/** The Universal Pension account, when there is one: an investment account with that name. */
+export function pensionAccountOf(accounts: readonly Account[]): Account | null {
+  const found = accounts.filter((a) => a.kind === 'investment' && a.archived !== true && /universal\s*pension/i.test(a.name));
+  return found.length === 1 ? found[0] : null;
+}
+
+function isPensionRow(item: Pick<ReviewItem, 'institution'>): boolean {
+  return item.institution === 'upension';
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +253,11 @@ export function suggestCategory(item: ReviewItem, rules: readonly Rule[], catego
 // Duplicates
 // ---------------------------------------------------------------------------
 
-/** A manual transaction with the same account, date, amount and payee (either payee may be blank). */
+/**
+ * A manual transaction with the same account, date, amount and payee (either
+ * payee may be blank). One already linked to an alert (it carries a
+ * sourceRef) is not offered again.
+ */
 export function likelyDuplicate(item: ReviewItem, accountId: string | null, transactions: readonly Transaction[]): Transaction | null {
   if (!accountId || item.amountMinor === null || !item.date) return null;
   const payee = item.payee.trim().toLowerCase();
@@ -225,6 +265,7 @@ export function likelyDuplicate(item: ReviewItem, accountId: string | null, tran
     transactions.find(
       (t) =>
         t.source === 'manual' &&
+        !t.sourceRef &&
         t.accountId === accountId &&
         t.date === item.date &&
         t.amountMinor === item.amountMinor &&
@@ -232,6 +273,77 @@ export function likelyDuplicate(item: ReviewItem, accountId: string | null, tran
         (!payee || !t.payee.trim() || t.payee.trim().toLowerCase() === payee),
     ) ?? null
   );
+}
+
+function looksLikePension(t: Transaction): boolean {
+  return t.categoryId === TRANSFER_CATEGORY_ID || t.tags.some((tag) => /pension/i.test(tag)) || /pension/i.test(`${t.payee} ${t.note}`);
+}
+
+/**
+ * A pension receipt entered by hand already: a manual transaction of the same
+ * date and amount, either paid in to the Universal Pension account, or a
+ * one-leg transfer out (transfer category, a pension tag, or "pension" in its
+ * payee or note) from the funding account (from any account while the
+ * funding account is not set). One already linked is not offered again.
+ */
+export function pensionDuplicate(
+  item: ReviewItem,
+  fundingAccountId: string | null,
+  pensionAccountId: string | null,
+  transactions: readonly Transaction[],
+): Transaction | null {
+  if (item.amountMinor === null || !item.date) return null;
+  return (
+    transactions.find(
+      (t) =>
+        t.source === 'manual' &&
+        !t.sourceRef &&
+        t.date === item.date &&
+        t.amountMinor === item.amountMinor &&
+        ((pensionAccountId !== null && t.accountId === pensionAccountId && t.direction === 'in') ||
+          (t.direction === 'out' && (fundingAccountId === null || t.accountId === fundingAccountId) && t.accountId !== pensionAccountId && looksLikePension(t))),
+    ) ?? null
+  );
+}
+
+/** The Standard Chartered senders that report the same card payment twice: the account debit alert, and the card payment confirmation. */
+const SCB_ACCOUNT_ALERTS = 'scb';
+const SCB_CARD_PAYMENTS = 'scb-card-payment';
+
+/** Another row about the same money: today, a card payment confirmation and the account debit alert for it. */
+export interface PairedRow {
+  itemId: string;
+  status: ReviewStatus;
+  date: string;
+  description: string;
+}
+
+function daysBetween(a: string, b: string): number {
+  return Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
+}
+
+/**
+ * For a Standard Chartered card payment confirmation, the account debit alert
+ * of the same payment, and the other way round: same account number tail,
+ * same amount, out, within a day. Skipped rows are not paired.
+ */
+export function pairedRow(item: ReviewItem, items: readonly ReviewItem[]): PairedRow | null {
+  const other = item.senderId === SCB_CARD_PAYMENTS ? SCB_ACCOUNT_ALERTS : item.senderId === SCB_ACCOUNT_ALERTS ? SCB_CARD_PAYMENTS : null;
+  const tail = item.parsed?.accountTail ?? null;
+  if (!other || !tail || item.amountMinor === null || !item.date || item.direction !== 'out' || item.parsed?.accountType !== 'bank') return null;
+  const hit = items.find(
+    (i) =>
+      i.senderId === other &&
+      i.id !== item.id &&
+      (i.status === 'pending' || i.status === 'accepted') &&
+      i.parsed?.accountTail === tail &&
+      i.parsed?.accountType === 'bank' &&
+      i.direction === 'out' &&
+      i.amountMinor === item.amountMinor &&
+      i.date !== null &&
+      daysBetween(i.date, item.date!) <= 1,
+  );
+  return hit ? { itemId: hit.id, status: hit.status, date: hit.date!, description: hit.parsed?.description ?? '' } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,6 +359,8 @@ export interface QueueRow {
   /** Kuntal's choice, else the suggestion. */
   categoryId: string | null;
   duplicateOf: Transaction | null;
+  /** Another alert row about the same money (a card payment reported twice): keep one. */
+  pairedWith: PairedRow | null;
 }
 
 export interface AlertQueue {
@@ -257,24 +371,38 @@ export interface AlertQueue {
   counts: { pending: number; warnings: number; accepted: number; skipped: number };
 }
 
-export function queueOf(read: ReadResult): AlertQueue {
+export function queueOf(read: ReadResult, settings: AlertSettings = {}): AlertQueue {
   const view = ledgerOf(read);
   const items = entitiesOf<ReviewItem>(read.state, 'reviewItem');
   const rules = entitiesOf<Rule>(read.state, 'rule');
   const accounts = view.ledger.accounts as MatchableAccount[];
+  const pensionAccount = pensionAccountOf(accounts);
   const rows = items
     .filter((i) => i.status === 'pending')
     .map((item) => {
-      const match = item.accountId ? { accountId: item.accountId, reason: 'chosen' as const } : matchAccount(item, accounts);
+      const pension = isPensionRow(item);
+      const match: AccountMatch = item.accountId
+        ? { accountId: item.accountId, reason: 'chosen' }
+        : pension
+          ? matchPensionFunding(settings, accounts)
+          : matchAccount(item, accounts);
       const accountId = item.accountId ?? match.accountId;
-      const suggestion = suggestCategory(item, rules, view.ledger.categories);
+      const pairedWith = pairedRow(item, items);
+      let suggestion = suggestCategory(item, rules, view.ledger.categories);
+      // An account debit that a card payment confirmation explains is a transfer to the card, not spending.
+      if (pairedWith && item.senderId === SCB_ACCOUNT_ALERTS && item.categoryId === null && view.ledger.categories.some((c) => c.id === TRANSFER_CATEGORY_ID)) {
+        suggestion = { categoryId: TRANSFER_CATEGORY_ID, because: 'transfer', ruleId: null };
+      }
       return {
         item,
         match,
         accountId,
         suggestion,
         categoryId: item.categoryId ?? suggestion.categoryId,
-        duplicateOf: likelyDuplicate(item, accountId, view.ledger.transactions),
+        duplicateOf: pension
+          ? pensionDuplicate(item, accountId, pensionAccount?.id ?? null, view.ledger.transactions)
+          : likelyDuplicate(item, accountId, view.ledger.transactions),
+        pairedWith,
       };
     })
     .sort((a, b) => ((a.item.date ?? '') < (b.item.date ?? '') ? 1 : (a.item.date ?? '') > (b.item.date ?? '') ? -1 : a.item.id < b.item.id ? -1 : 1));
@@ -292,8 +420,8 @@ export function queueOf(read: ReadResult): AlertQueue {
   };
 }
 
-export async function readQueue(store: FinanceStoreApi): Promise<AlertQueue> {
-  return queueOf(await store.readAll());
+export async function readQueue(store: FinanceStoreApi, settings: AlertSettings = {}): Promise<AlertQueue> {
+  return queueOf(await store.readAll(), settings);
 }
 
 // ---------------------------------------------------------------------------
@@ -374,8 +502,8 @@ function pendingOrThrow(queue: AlertQueue, id: string): QueueRow {
 }
 
 /** Saves edits to pending items without deciding them. */
-export async function editItems(store: FinanceStoreApi, edits: Record<string, ItemEdit>): Promise<number> {
-  const queue = await readQueue(store);
+export async function editItems(store: FinanceStoreApi, edits: Record<string, ItemEdit>, settings: AlertSettings = {}): Promise<number> {
+  const queue = await readQueue(store, settings);
   const events = Object.entries(edits).map(([id, edit]) => put('reviewItem', applyEdit(pendingOrThrow(queue, id).item, edit, queue.view)));
   if (events.length) await store.append(events);
   return events.length;
@@ -399,13 +527,23 @@ export async function acceptItems(
   ids: readonly string[],
   edits: Record<string, ItemEdit> = {},
   now: () => Date = () => new Date(),
+  settings: AlertSettings = {},
 ): Promise<DecisionResult> {
   if (!ids.length) throw new LedgerInputError('choose at least one row');
-  const queue = await readQueue(store);
+  const queue = await readQueue(store, settings);
   const { view } = queue;
   const byRef = new Map(view.ledger.transactions.map((t) => [t.sourceRef, t]));
   const cats = view.ledger.categories;
   const events: NewEvent[] = [];
+  // A pension receipt booked as a transfer lands in the Universal Pension account, made on first use.
+  let pensionAccountId = pensionAccountOf(view.ledger.accounts)?.id ?? null;
+  const pensionAccountFor = (): string => {
+    if (pensionAccountId) return pensionAccountId;
+    const account = buildAccount({ name: PENSION_ACCOUNT_NAME, institution: 'National Pension Authority', kind: 'investment', openingDate: PENSION_ACCOUNT_OPENING });
+    events.push(put('account', account));
+    pensionAccountId = account.id;
+    return account.id;
+  };
   const result: DecisionResult = { accepted: 0, skipped: 0, transactions: 0, alreadyBooked: 0 };
   const at = nowIso(now);
   for (const id of new Set(ids)) {
@@ -431,6 +569,7 @@ export async function acceptItems(
     } catch (err) {
       throw new LedgerInputError(`${where}: ${(err as Error).message}`);
     }
+    if (isPensionRow(item) && transfer && !item.toAccountId && item.direction === 'out') item.toAccountId = pensionAccountFor();
     if (item.toAccountId && !transfer) throw new LedgerInputError(`${where}: a receiving account needs a transfer category`);
     if (item.toAccountId && item.toAccountId === accountId) throw new LedgerInputError(`${where}: a transfer needs two different accounts`);
     // Two legs share a transferId; a transfer to an account that is not tracked (a wallet, another bank's card) is one leg with the transfer category.
@@ -464,6 +603,35 @@ export async function acceptItems(
   return result;
 }
 
+/**
+ * "Link to existing": the pending row is the same money as a transaction
+ * entered by hand. That transaction is stamped with the row's sourceRef (the
+ * Gmail message id), the row is marked accepted, and nothing new is booked,
+ * so a later sync finds the message already booked and queues nothing. Only
+ * a manual transaction with no sourceRef and the row's amount can be linked.
+ */
+export async function linkToExisting(
+  store: FinanceStoreApi,
+  itemId: string,
+  transactionId: string,
+  now: () => Date = () => new Date(),
+  settings: AlertSettings = {},
+): Promise<{ linked: number }> {
+  const queue = await readQueue(store, settings);
+  const row = pendingOrThrow(queue, itemId);
+  const tx = queue.view.ledger.transactions.find((t) => t.id === transactionId);
+  if (!tx) throw new LedgerInputError(`no transaction with id ${transactionId}`, 404);
+  if (tx.source !== 'manual' || tx.sourceRef) throw new LedgerInputError('only a transaction entered by hand, not yet linked to an alert, can be linked');
+  if (row.item.amountMinor !== null && tx.amountMinor !== row.item.amountMinor) {
+    throw new LedgerInputError(`the amounts differ: the alert is ${formatMoney(row.item.amountMinor)}, the transaction ${formatMoney(tx.amountMinor)}`);
+  }
+  await store.append([
+    put('transaction', { ...tx, sourceRef: row.item.sourceRef }),
+    put('reviewItem', { ...row.item, status: 'accepted', decidedAt: nowIso(now), transactionIds: [tx.id], linked: true }),
+  ]);
+  return { linked: 1 };
+}
+
 /** Skips pending items, or dismisses warnings. Writes nothing to the ledger. */
 export async function skipItems(store: FinanceStoreApi, ids: readonly string[], now: () => Date = () => new Date()): Promise<DecisionResult> {
   if (!ids.length) throw new LedgerInputError('choose at least one row');
@@ -485,8 +653,8 @@ export async function skipItems(store: FinanceStoreApi, ids: readonly string[], 
  * account (`alertKeys`) so later alerts match by themselves, and applied to
  * every pending row with the same institution and number.
  */
-export async function mapAccount(store: FinanceStoreApi, itemId: string, accountId: string): Promise<number> {
-  const queue = await readQueue(store);
+export async function mapAccount(store: FinanceStoreApi, itemId: string, accountId: string, settings: AlertSettings = {}): Promise<number> {
+  const queue = await readQueue(store, settings);
   const row = pendingOrThrow(queue, itemId);
   const account = queue.view.ledger.accounts.find((a) => a.id === accountId) as MatchableAccount | undefined;
   if (!account) throw new LedgerInputError('account does not exist');
@@ -511,8 +679,13 @@ export async function mapAccount(store: FinanceStoreApi, itemId: string, account
 }
 
 /** Creates an account for an alert's number, mapped to it. */
-export async function createAccountForItem(store: FinanceStoreApi, itemId: string, input: Parameters<typeof buildAccount>[0]): Promise<string> {
-  const queue = await readQueue(store);
+export async function createAccountForItem(
+  store: FinanceStoreApi,
+  itemId: string,
+  input: Parameters<typeof buildAccount>[0],
+  settings: AlertSettings = {},
+): Promise<string> {
+  const queue = await readQueue(store, settings);
   const row = pendingOrThrow(queue, itemId);
   const tail = row.item.parsed?.accountTail ?? null;
   const account: MatchableAccount = buildAccount({
@@ -522,7 +695,7 @@ export async function createAccountForItem(store: FinanceStoreApi, itemId: strin
   });
   if (tail) account.alertKeys = [alertKey(row.item.institution, tail)];
   await store.append([...seedCategories(queue.view), put('account', account)]);
-  await mapAccount(store, itemId, account.id);
+  await mapAccount(store, itemId, account.id, settings);
   return account.id;
 }
 
@@ -596,11 +769,16 @@ export async function sendBackToReview(store: FinanceStoreApi, ids: readonly str
   for (const id of new Set(ids)) {
     const item = items.get(id);
     if (!item || item.status !== 'accepted') throw new LedgerInputError(`no accepted review row with id ${id}`, 404);
-    for (const t of bookedBy(item, transactions)) gone.add(t.id);
-    events.push(put('reviewItem', { ...item, status: 'pending', decidedAt: null, transactionIds: [] }));
+    if (item.linked) {
+      // Linked to a transaction entered by hand: unlink it, never delete it.
+      for (const t of transactions) {
+        if (item.transactionIds.includes(t.id) && t.sourceRef === item.sourceRef) events.push(put('transaction', { ...t, sourceRef: null }));
+      }
+    } else for (const t of bookedBy(item, transactions)) gone.add(t.id);
+    events.push(put('reviewItem', { ...item, status: 'pending', decidedAt: null, transactionIds: [], linked: false }));
   }
   await store.append([...[...gone].map((id) => ({ entity: 'transaction' as const, op: 'delete' as const, payload: { id } })), ...events]);
-  return { rows: events.length, transactions: gone.size };
+  return { rows: new Set(ids).size, transactions: gone.size };
 }
 
 /** Brings skipped rows (and dismissed warnings) back to the queue. */
@@ -645,11 +823,12 @@ export async function splitItem(
   parts: readonly SplitPart[],
   edit: ItemEdit = {},
   now: () => Date = () => new Date(),
+  settings: AlertSettings = {},
 ): Promise<{ transactions: number }> {
   if (!Array.isArray(parts) || parts.length < 2) throw new LedgerInputError('a split needs at least two parts');
   if (parts.length > 20) throw new LedgerInputError('at most 20 parts');
   const read = await store.readAll();
-  const queue = queueOf(read);
+  const queue = queueOf(read, settings);
   const item0 = itemsOf(read).get(id);
   if (!item0 || (item0.status !== 'pending' && item0.status !== 'accepted')) throw new LedgerInputError(`no pending or accepted review row with id ${id}`, 404);
   const { view } = queue;

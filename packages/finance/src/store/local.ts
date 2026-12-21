@@ -43,6 +43,8 @@ export interface FinanceConfig {
   deviceLabel?: string;
   /** First day of the week for the ledger views: 0 Sunday to 6 Saturday (default 6). */
   weekStartsOn?: number;
+  /** The account Universal Pension contributions are paid from; receipts ask for it while unset. */
+  pensionFundingAccountId?: string | null;
 }
 
 /** $IBUD_FINANCE_HOME, else the repository root above `start`. */
