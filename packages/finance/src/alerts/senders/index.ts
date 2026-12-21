@@ -6,21 +6,27 @@
 import { genericSkip } from '../skip.js';
 import type { AlertMessage, ParseResult, SenderParser } from '../types.js';
 import { bracParser } from './brac.js';
+import { bracCardParser } from './brac-card.js';
 import { cityParser } from './city.js';
 import { cityAccountParser } from './city-account.js';
 import { eblParser } from './ebl.js';
 import { mtbParser } from './mtb.js';
 import { mtbCardParser } from './mtb-card.js';
 import { scbParser } from './scb.js';
+import { scbPaymentParser } from './scb-payment.js';
+import { upensionParser } from './upension.js';
 
 export const SENDER_PARSERS: readonly SenderParser[] = Object.freeze([
   bracParser,
+  bracCardParser,
   scbParser,
+  scbPaymentParser,
   mtbParser,
   mtbCardParser,
   cityParser,
   cityAccountParser,
   eblParser,
+  upensionParser,
 ]);
 
 export function parserFor(from: string, parsers: readonly SenderParser[] = SENDER_PARSERS): SenderParser | null {

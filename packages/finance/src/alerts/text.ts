@@ -7,6 +7,17 @@
 
 import { toMinor, type Minor } from '../money.js';
 
+const BENGALI_ZERO = 0x09e6;
+
+/**
+ * Bengali digits (U+09E6 to U+09EF) as Latin 0-9, everything else as it is.
+ * Bangladeshi notices print amounts and dates in either script, and some mix
+ * them; every parser reads Latin digits after this.
+ */
+export function latinDigits(text: string): string {
+  return text.replace(/[\u09e6-\u09ef]/g, (d) => String(d.charCodeAt(0) - BENGALI_ZERO));
+}
+
 const NAMED_ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
 export function decodeEntities(text: string): string {
@@ -38,7 +49,7 @@ export function bodyLines(body: string, contentType?: string): string[] {
       .replace(/<\/t[dh]\s*>/gi, ' | ')
       .replace(/<[^>]*>/g, ' ');
   }
-  return decodeEntities(text)
+  return latinDigits(decodeEntities(text))
     .split(/\r?\n/)
     .map((line) =>
       line
@@ -83,10 +94,10 @@ function labelPattern(label: string): RegExp {
   return new RegExp(`^${words}(?![A-Za-z0-9])\\s*(?:[:|]\\s*)?(?:[:|]\\s*)?(.*)$`, 'i');
 }
 
-/** "BDT. 1,23,456.78", "Tk 1,234", "Tk.12,34,567.00", "#####.##": minor units, or null. */
+/** "BDT. 1,23,456.78", "Tk 1,234", "Tk.12,34,567.00", "#####.##", in Latin or Bengali digits: minor units, or null. */
 export function amountOf(text: string | undefined | null): Minor | null {
   if (!text) return null;
-  const m = /(\d[\d,]*(?:\.\d+)?)/.exec(text.replace(/\b(BDT|Tk|USD)\.?/gi, ' '));
+  const m = /(\d[\d,]*(?:\.\d+)?)/.exec(latinDigits(text).replace(/\b(BDT|Tk|USD)\.?/gi, ' '));
   if (!m) return null;
   try {
     const minor = toMinor(m[1]);
@@ -99,7 +110,7 @@ export function amountOf(text: string | undefined | null): Minor | null {
 /** The last three or four visible digits of a masked number ("#**1234" gives "1234"; "123*****456" gives "456"). */
 export function visibleTail(mask: string | undefined | null): string | null {
   if (!mask) return null;
-  const m = /(\d{3,4})\s*$/.exec(mask.trim());
+  const m = /(\d{3,4})\s*$/.exec(latinDigits(mask).trim());
   return m ? m[1] : null;
 }
 
@@ -155,17 +166,18 @@ export function monthDayNear(month: number, day: number, year: number, emailDate
 
 /** "05-DEC-2026 10:15 PM" or "05-Dec-2026 22:15" to { date, time }, or null. */
 export function dayMonYear(text: string): { date: string; time: string | null } | null {
-  const m = /(\d{1,2})-([A-Za-z]{3,9})-(\d{4})/.exec(text);
+  const t = latinDigits(text);
+  const m = /(\d{1,2})-([A-Za-z]{3,9})-(\d{4})/.exec(t);
   if (!m) return null;
   const month = monthNumber(m[2]);
   const date = month === null ? null : isoDate(Number(m[3]), month, Number(m[1]));
   if (!date) return null;
-  return { date, time: clock24(text.slice(m.index + m[0].length)) };
+  return { date, time: clock24(t.slice(m.index + m[0].length)) };
 }
 
 /** "02:05:09 PM" or "2:05 pm" or "14:05" to "14:05", or null. */
 export function clock24(text: string): string | null {
-  const m = /(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?/i.exec(text);
+  const m = /(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?/i.exec(latinDigits(text));
   if (!m) return null;
   let h = Number(m[1]);
   const min = Number(m[2]);

@@ -172,7 +172,7 @@ describe('text helpers', () => {
 
 describe('AC-4.1 sender parsers', () => {
   it('has one parser per configured sender', () => {
-    expect(SENDER_PARSERS.map((p) => p.id)).toEqual(['brac-astha', 'scb', 'mtb', 'mtb-card', 'city-citytouch', 'city-account', 'ebl-card']);
+    expect(SENDER_PARSERS.map((p) => p.id)).toEqual(['brac-astha', 'brac-card', 'scb', 'scb-card-payment', 'mtb', 'mtb-card', 'city-citytouch', 'city-account', 'ebl-card', 'upension']);
   });
 
   it('BRAC: debit with lakh commas, the email time in Asia/Dhaka, and the counterpart tail', () => {

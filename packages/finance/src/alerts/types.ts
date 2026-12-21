@@ -17,7 +17,8 @@ export interface AlertMessage {
   bodyContentType?: string;
 }
 
-export const INSTITUTIONS = ['brac', 'scb', 'mtb', 'city', 'ebl'] as const;
+/** Banks, and `upension`: the National Pension Authority's Universal Pension receipts. */
+export const INSTITUTIONS = ['brac', 'scb', 'mtb', 'city', 'ebl', 'upension'] as const;
 export type Institution = (typeof INSTITUTIONS)[number];
 
 /** What the row most likely is; the review screen turns it into a category. */

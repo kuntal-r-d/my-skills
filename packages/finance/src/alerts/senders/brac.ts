@@ -15,6 +15,9 @@
  *   BBL A/C : <mask> to BKASH wallet: <wallet number>."
  * - Money in: "... has been Credited by Tk <amount>", not seen in the mail
  *   studied but handled.
+ * - Mobile bill ("Mobile Biller Transaction completed successfully"): "...
+ *   has been debited by BDT <amount> Bill Payment for Mob No: <number>." An
+ *   expense; the phone number is never kept.
  * A second sentence gives the balance after it; it is not read.
  *
  * Subjects: anything that reports success is read (an unknown wording then
@@ -31,8 +34,9 @@ const NOT_A_TRANSACTION = /login|beneficiary|password|created|failed|activat/i;
 const AMOUNT = '([\\d,]+(?:\\.\\d+)?)';
 const MASK = '([\\dX*#]+)';
 
-const DEBIT = new RegExp(`A\\/C\\s*:?\\s*${MASK}\\s+has been Debited by Tk\\.?\\s*${AMOUNT}`, 'i');
-const CREDIT = new RegExp(`A\\/C\\s*:?\\s*${MASK}\\s+has been Credited by Tk\\.?\\s*${AMOUNT}`, 'i');
+const DEBIT = new RegExp(`A\\/C\\s*:?\\s*${MASK}\\s+has been Debited by (?:Tk|BDT)\\.?\\s*${AMOUNT}`, 'i');
+const CREDIT = new RegExp(`A\\/C\\s*:?\\s*${MASK}\\s+has been Credited by (?:Tk|BDT)\\.?\\s*${AMOUNT}`, 'i');
+const MOBILE_BILL = /\bBill Payment for Mob(?:ile)?\.?\s*No\b/i;
 const WALLET = new RegExp(`Tk\\.?\\s*${AMOUNT}\\s+has been transferred from your BBL A\\/C\\s*:?\\s*${MASK}\\s+to\\s+(bKash|Nagad|Rocket)\\s+wallet\\s*:?\\s*${MASK}`, 'i');
 const COUNTERPART = new RegExp(`\\bto\\s+A\\/C\\s*:?\\s*${MASK}`, 'i');
 
@@ -77,6 +81,19 @@ function parse(message: AlertMessage): ParseResult {
   const counterpart = debit ? COUNTERPART.exec(text.slice(hit.index + hit[0].length)) : null;
   const counterpartTail = counterpart ? visibleTail(counterpart[1]) : null;
   const via = channel ? ` by ${channel}` : '';
+  if (debit && MOBILE_BILL.test(text.slice(hit.index + hit[0].length))) {
+    return one({
+      ...base,
+      accountTail,
+      amountMinor,
+      direction: 'out',
+      kind: 'expense',
+      channel,
+      payee: 'Mobile bill',
+      counterpartTail: null,
+      description: 'Mobile bill payment',
+    });
+  }
   return one({
     ...base,
     accountTail,
