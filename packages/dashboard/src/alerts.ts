@@ -19,6 +19,9 @@ import {
   decidedItems,
   fetchPeriod,
   linkToExisting,
+  alertSettingsOf,
+  setAlertSettings,
+  CASH_CATEGORY,
   planPeriodFetch,
   restoreSkipped,
   sendBackToReview,
@@ -34,7 +37,6 @@ import {
   queueOf,
   skipItems,
   syncAlerts,
-  type AlertSettings,
   type ConnectorClient,
   type FinanceStore,
   type ItemEdit,
@@ -59,10 +61,6 @@ export interface AlertsRouterOptions {
   fetch?: typeof fetchPeriod;
   /** The pacing the time estimate uses (calls a minute); finance.config.json's, else 20. */
   callsPerMinute?: number;
-  /** The queue's settings (the pension funding account), read from finance.config.json at each request. */
-  settings?: () => AlertSettings;
-  /** Saves a change to those settings in finance.config.json. */
-  saveSettings?: (change: AlertSettings) => void;
 }
 
 interface JobState {
@@ -219,7 +217,6 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
   const run = options.sync ?? syncAlerts;
   const runPeriod = options.fetch ?? fetchPeriod;
   const callsPerMinute = options.callsPerMinute ?? 20;
-  const settings = (): AlertSettings => options.settings?.() ?? {};
   const job: JobState = { running: false, kind: null, startedAt: null, progress: null, last: null, period: null, cancelRequested: false, windowsDone: 0 };
 
   router.get('/review', (_req: Request, res: Response) => {
@@ -240,8 +237,7 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
     '/api/alerts',
     handle(async (req, res) => {
       const read = await store.readAll();
-      const current = settings();
-      const queue = queueOf(read, current);
+      const queue = queueOf(read);
       const accountNames = new Map(queue.view.ledger.accounts.map((a) => [a.id, a.name]));
       const f = filterOf(req);
       const cats = new Map(queue.view.ledger.categories.map((c) => [c.id, c]));
@@ -260,9 +256,10 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
         skipped: decided('skipped'),
         rules: queue.rules,
         accounts: queue.view.ledger.accounts.map((a) => ({ id: a.id, name: a.name, institution: a.institution, kind: a.kind, last4: a.last4, archived: a.archived === true })),
-        categories: queue.view.ledger.categories.map((c) => ({ id: c.id, name: c.name, kind: c.kind, parentId: c.parentId })),
+        // The Cash category is offered before it exists: the first accept that uses it makes it.
+        categories: [...queue.view.ledger.categories, ...(queue.cash.create ? [CASH_CATEGORY] : [])].map((c) => ({ id: c.id, name: c.name, kind: c.kind, parentId: c.parentId })),
         senders: SENDER_PARSERS.map((p) => ({ id: p.id, label: p.label, institution: p.institution })),
-        settings: { pensionFundingAccountId: current.pensionFundingAccountId ?? null },
+        settings: alertSettingsOf(read),
         cursors: entitiesOf<SyncCursor>(read.state, 'syncCursor').map((c) => ({ senderId: c.senderId, syncedThrough: c.syncedThrough, updatedAt: c.updatedAt })),
         earliestFrom: EARLIEST_FETCH_FROM,
         callsPerMinute,
@@ -410,7 +407,7 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
       const b = body(req);
       if (!Array.isArray(b.parts)) throw new LedgerInputError('parts must be a list');
       const edit = b.edit && typeof b.edit === 'object' && !Array.isArray(b.edit) ? (b.edit as ItemEdit) : {};
-      const { result, actionId } = await asAction(store, (s) => splitItem(s, String(req.params.id), b.parts as never[], edit, undefined, settings()));
+      const { result, actionId } = await asAction(store, (s) => splitItem(s, String(req.params.id), b.parts as never[], edit));
       res.json({ ...result, undo: actionId });
     }),
   );
@@ -426,7 +423,7 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
   router.post(
     '/api/alerts/accept',
     handle(async (req, res) => {
-      const { result, actionId } = await asAction(store, (s) => acceptItems(s, ids(body(req).ids), edits(body(req).edits), undefined, settings()));
+      const { result, actionId } = await asAction(store, (s) => acceptItems(s, ids(body(req).ids), edits(body(req).edits)));
       res.json({ ...result, undo: actionId });
     }),
   );
@@ -442,7 +439,7 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
   router.post(
     '/api/alerts/edit',
     handle(async (req, res) => {
-      const { result, actionId } = await asAction(store, (s) => editItems(s, edits(body(req).edits), settings()));
+      const { result, actionId } = await asAction(store, (s) => editItems(s, edits(body(req).edits)));
       res.json({ edited: result, undo: actionId });
     }),
   );
@@ -453,19 +450,16 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
       const accountId = body(req).accountId;
       if (typeof accountId !== 'string' || !accountId) throw new LedgerInputError('accountId is required');
       const id = String(req.params.id);
-      const { result, actionId } = await asAction(store, (s) => mapAccount(s, id, accountId, settings()));
-      // A pension receipt has no account number to remember: the choice becomes the pension funding account.
-      const item = entitiesOf<ReviewItem>((await store.readAll()).state, 'reviewItem').find((i) => i.id === id);
-      const remembered = item?.institution === 'upension' && options.saveSettings !== undefined;
-      if (remembered) options.saveSettings!({ pensionFundingAccountId: accountId });
-      res.json({ mapped: result, undo: actionId, pensionFundingAccountId: remembered ? accountId : undefined });
+      // For a pension receipt the choice also becomes the shared pension funding account (in the same action).
+      const { result, actionId } = await asAction(store, (s) => mapAccount(s, id, accountId));
+      res.json({ mapped: result, undo: actionId });
     }),
   );
 
   router.post(
     '/api/alerts/:id/account',
     handle(async (req, res) => {
-      res.status(201).json({ id: await createAccountForItem(store, String(req.params.id), body(req), settings()) });
+      res.status(201).json({ id: await createAccountForItem(store, String(req.params.id), body(req)) });
     }),
   );
 
@@ -474,7 +468,7 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
     handle(async (req, res) => {
       const transactionId = body(req).transactionId;
       if (typeof transactionId !== 'string' || !transactionId) throw new LedgerInputError('transactionId is required');
-      const { result, actionId } = await asAction(store, (s) => linkToExisting(s, String(req.params.id), transactionId, undefined, settings()));
+      const { result, actionId } = await asAction(store, (s) => linkToExisting(s, String(req.params.id), transactionId));
       res.json({ ...result, undo: actionId });
     }),
   );
@@ -482,15 +476,14 @@ export function createAlertsRouter(options: AlertsRouterOptions): Router {
   router.post(
     '/api/alerts/settings',
     handle(async (req, res) => {
-      if (!options.saveSettings) throw new LedgerInputError('settings cannot be changed here', 409);
       const value = body(req).pensionFundingAccountId;
       if (value !== null && (typeof value !== 'string' || !value)) throw new LedgerInputError('pensionFundingAccountId must be an account id or null');
       if (value !== null) {
-        const accounts = queueOf(await store.readAll(), settings()).view.ledger.accounts;
+        const accounts = queueOf(await store.readAll()).view.ledger.accounts;
         if (!accounts.some((a) => a.id === value)) throw new LedgerInputError('account does not exist');
       }
-      options.saveSettings({ pensionFundingAccountId: value as string | null });
-      res.json({ pensionFundingAccountId: value });
+      const { result, actionId } = await asAction(store, (s) => setAlertSettings(s, { pensionFundingAccountId: value as string | null }));
+      res.json({ ...result, undo: actionId });
     }),
   );
 

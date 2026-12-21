@@ -124,7 +124,7 @@ import { createInvestmentsRouter, openDashboardStore } from './investments.js';
 import { createLedgerRouter } from './ledger.js';
 import { createAlertsRouter } from './alerts.js';
 import { createRecordsRouter } from './records.js';
-import { DEFAULT_PACING, defaultFinanceHome, gmailCallsPerMinute, loadOrCreateConfig, updateConfig } from '@stock-buddy/finance';
+import { DEFAULT_PACING, defaultFinanceHome, gmailCallsPerMinute, loadOrCreateConfig, migrateAlertSettings } from '@stock-buddy/finance';
 
 loadEnv();
 
@@ -147,13 +147,15 @@ app.use(
     publicDir,
     // What the Gmail sync may use: the budget less the slots it leaves to the Drive refresh.
     callsPerMinute: gmailCallsPerMinute({ ...DEFAULT_PACING, ...finance.config.pacing }),
-    settings: () => ({ pensionFundingAccountId: loadOrCreateConfig(financeHome).pensionFundingAccountId ?? null }),
-    saveSettings: (change) => {
-      updateConfig(financeHome, (config) => ({ ...config, ...change }));
-    },
   }),
 );
 app.use(createRecordsRouter({ store: financeStore }));
+// A pension funding account saved in finance.config.json before it moved into the store: moved once, then removed from the file.
+migrateAlertSettings(financeStore, financeHome)
+  .then((outcome) => {
+    if (outcome !== 'none') console.log(`Investment Buddy: pension funding account ${outcome === 'migrated' ? 'moved into the store' : 'already in the store; local copy removed'}`);
+  })
+  .catch((err: unknown) => console.warn(`Investment Buddy: settings migration skipped: ${err instanceof Error ? err.message : 'unknown error'}`));
 
 const discoverCache = new Map<string, { at: number; data: Record<string, unknown> }>();
 const DISCOVER_TTL_MS = 60 * 60 * 1000;

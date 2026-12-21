@@ -19,7 +19,7 @@
 import { ConnectorError, type ConnectorClient, type PacingStatus } from '../connector/client.js';
 import { entitiesOf, type EventPayload, type NewEvent } from '../store/events.js';
 import type { FinanceStoreApi } from '../store/store.js';
-import { itemFromRow, warningItem, type ReviewItem } from './review.js';
+import { itemFromRow, mergeCardPayment, reviewItemId, warningItem, type ReviewItem } from './review.js';
 import { SENDER_PARSERS } from './senders/index.js';
 import { genericSkip } from './skip.js';
 import { isSkip, type AlertMessage, type SenderParser } from './types.js';
@@ -54,6 +54,8 @@ export interface SenderCounts {
   alreadySeen: number;
   /** Skipped rows, and rows whose transaction was deleted, brought back to the queue (period fetch only). */
   restored: number;
+  /** Card payment confirmations and account debit alerts of the same payment, merged into one row. */
+  merged: number;
 }
 
 export interface SyncProgress {
@@ -98,7 +100,7 @@ export interface SyncOptions {
 }
 
 function zero(): SenderCounts {
-  return { messages: 0, queued: 0, warnings: 0, skippedSecurity: 0, skippedOther: 0, alreadySeen: 0, restored: 0 };
+  return { messages: 0, queued: 0, warnings: 0, skippedSecurity: 0, skippedOther: 0, alreadySeen: 0, restored: 0, merged: 0 };
 }
 
 function add(into: SenderCounts, from: SenderCounts): void {
@@ -194,6 +196,41 @@ function classify(parser: SenderParser, message: AlertMessage, queuedAt: string)
   return { kind: 'rows', items: result.transactions.map((row) => itemFromRow(row, message.id, parser.id, result.warnings, queuedAt)) };
 }
 
+/** Review item ids of messages merged into another row: never queued again. */
+function mergedIds(items: Iterable<ReviewItem>): Set<string> {
+  const out = new Set<string>();
+  for (const i of items) for (const ref of i.otherRefs ?? []) out.add(reviewItemId(ref));
+  return out;
+}
+
+/**
+ * Queues a new row, merging a card payment reported by two senders into one
+ * row. Updates `items` and `merged` in place and returns the events to write
+ * and how the row was counted.
+ */
+function queueRow(item: ReviewItem, items: Map<string, ReviewItem>, merged: Set<string>): { events: NewEvent[]; counted: 'queued' | 'merged' | 'alreadySeen' } {
+  const outcome = mergeCardPayment(item, items.values());
+  const putItem = (i: ReviewItem): NewEvent => ({ entity: 'reviewItem', op: 'put', payload: i as unknown as EventPayload });
+  if (outcome.kind === 'already') {
+    items.set(outcome.update.id, outcome.update);
+    merged.add(item.id);
+    return { events: [putItem(outcome.update)], counted: 'alreadySeen' };
+  }
+  if (outcome.kind === 'merged') {
+    const events: NewEvent[] = [];
+    if (outcome.remove) {
+      items.delete(outcome.remove);
+      events.push({ entity: 'reviewItem', op: 'delete', payload: { id: outcome.remove } });
+    }
+    items.set(outcome.keep.id, outcome.keep);
+    for (const ref of outcome.keep.otherRefs ?? []) merged.add(reviewItemId(ref));
+    events.push(putItem(outcome.keep));
+    return { events, counted: 'merged' };
+  }
+  items.set(item.id, item);
+  return { events: [putItem(item)], counted: 'queued' };
+}
+
 export async function syncAlerts(options: SyncOptions): Promise<SyncReport> {
   const { store, client } = options;
   const now = options.now ?? (() => Date.now());
@@ -220,7 +257,9 @@ export async function syncAlerts(options: SyncOptions): Promise<SyncReport> {
   };
 
   const read = await store.readAll();
-  const known = new Set<string>(entitiesOf<ReviewItem>(read.state, 'reviewItem').map((i) => i.id));
+  const items = new Map(entitiesOf<ReviewItem>(read.state, 'reviewItem').map((i) => [i.id, i]));
+  const merged = mergedIds(items.values());
+  const known = new Set<string>(items.keys());
   const bookedRefs = new Set(
     entitiesOf<{ sourceRef: string | null }>(read.state, 'transaction')
       .map((t) => t.sourceRef)
@@ -266,13 +305,14 @@ export async function syncAlerts(options: SyncOptions): Promise<SyncReport> {
             }
           } else {
             for (const item of c.items) {
-              if (known.has(item.id) || bookedRefs.has(item.sourceRef)) {
+              if (known.has(item.id) || merged.has(item.id) || bookedRefs.has(item.sourceRef)) {
                 windowCounts.alreadySeen += 1;
                 continue;
               }
               known.add(item.id);
-              events.push({ entity: 'reviewItem', op: 'put', payload: item as unknown as EventPayload });
-              windowCounts.queued += 1;
+              const q = queueRow(item, items, merged);
+              events.push(...q.events);
+              windowCounts[q.counted] += 1;
             }
           }
         }
@@ -411,6 +451,7 @@ export async function fetchPeriod(options: PeriodFetchOptions): Promise<PeriodFe
 
   const read = await store.readAll();
   const items = new Map(entitiesOf<ReviewItem>(read.state, 'reviewItem').map((i) => [i.id, i]));
+  const merged = mergedIds(items.values());
   const liveTx = entitiesOf<TxRef>(read.state, 'transaction');
   const liveIds = new Set(liveTx.map((t) => t.id));
   const bookedRefs = new Set(liveTx.map((t) => t.sourceRef).filter((r): r is string => Boolean(r)));
@@ -453,11 +494,14 @@ export async function fetchPeriod(options: PeriodFetchOptions): Promise<PeriodFe
         const consider = (item: ReviewItem, isWarning: boolean) => {
           const held = items.get(item.id);
           if (!held) {
-            if (!isWarning && bookedRefs.has(item.sourceRef)) windowCounts.alreadySeen += 1;
-            else {
+            if (!isWarning && (bookedRefs.has(item.sourceRef) || merged.has(item.id))) windowCounts.alreadySeen += 1;
+            else if (isWarning) {
               keep(item);
-              if (isWarning) windowCounts.warnings += 1;
-              else windowCounts.queued += 1;
+              windowCounts.warnings += 1;
+            } else {
+              const q = queueRow(item, items, merged);
+              events.push(...q.events);
+              windowCounts[q.counted] += 1;
             }
             return;
           }

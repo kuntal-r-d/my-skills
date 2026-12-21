@@ -43,7 +43,7 @@ export interface FinanceConfig {
   deviceLabel?: string;
   /** First day of the week for the ledger views: 0 Sunday to 6 Saturday (default 6). */
   weekStartsOn?: number;
-  /** The account Universal Pension contributions are paid from; receipts ask for it while unset. */
+  /** Legacy: moved into the store (a `setting` entity) by migrateAlertSettings and then removed from this file. */
   pensionFundingAccountId?: string | null;
 }
 

@@ -18,6 +18,7 @@ export const ENTITY_KINDS = [
   'importBatch',
   'syncCursor',
   'reviewItem',
+  'setting',
 ] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
 

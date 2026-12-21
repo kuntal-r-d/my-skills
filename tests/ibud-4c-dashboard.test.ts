@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openFinanceStore, readLedger, type AlertSettings, type ConnectorClient, type FinanceStore } from '@stock-buddy/finance';
+import { alertSettingsOf, openFinanceStore, readLedger, type ConnectorClient, type FinanceStore } from '@stock-buddy/finance';
 import { createAlertsRouter } from '../packages/dashboard/src/alerts.js';
 import { createLedgerRouter } from '../packages/dashboard/src/ledger.js';
 
@@ -41,14 +41,25 @@ const MAIL = [
   },
 ];
 
-function fakeClient(): ConnectorClient {
+const ATM_MAIL = [
+  {
+    id: 'demo-bc-1',
+    from: 'BRAC Bank <noreply@bracbank.com>',
+    subject: 'Transaction Alert for your BRAC Bank Debit Card',
+    date: RECEIPT_DATE,
+    bodyContentType: 'text/html',
+    body: `<p>Dear Customer,</p><p>TK 3,000.00 withdrawn from A/C123456**4321 on ${dhakaDate(RECEIPT_DATE).slice(8, 10)}-${dhakaDate(RECEIPT_DATE).slice(5, 7)}-${dhakaDate(RECEIPT_DATE).slice(2, 4)} @ 09:10 PM from DEMO ROAD ATM DHAKA BD. Balance TK 1,111.11.</p>`,
+  },
+];
+
+function fakeClient(mail: typeof MAIL): ConnectorClient {
   return {
     async call<T>(tool: string, args: Record<string, unknown>): Promise<T> {
       if (tool === 'list_accounts') return { accounts: [{ id: 'acct-demo', provider: 'google' }] } as T;
       if (tool === 'search_mail') {
         const from = Date.parse(String(args.dateFrom));
         const to = Date.parse(String(args.dateTo));
-        return { results: MAIL.filter((m) => m.from.includes(String(args.sender)) && Date.parse(m.date) >= from && Date.parse(m.date) <= to), nextPageToken: null } as T;
+        return { results: mail.filter((m) => m.from.includes(String(args.sender)) && Date.parse(m.date) >= from && Date.parse(m.date) <= to), nextPageToken: null } as T;
       }
       throw new Error(`unexpected tool ${tool}`);
     },
@@ -58,21 +69,11 @@ function fakeClient(): ConnectorClient {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Caller = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
 
-async function withServer<T>(store: FinanceStore, settingsBox: { value: AlertSettings }, fn: (call: Caller) => Promise<T>): Promise<T> {
+async function withServer<T>(store: FinanceStore, fn: (call: Caller) => Promise<T>, mail = MAIL): Promise<T> {
   const app = express();
   app.use(express.json());
   app.use(createLedgerRouter({ store, publicDir }));
-  app.use(
-    createAlertsRouter({
-      store,
-      client: fakeClient(),
-      publicDir,
-      settings: () => settingsBox.value,
-      saveSettings: (change) => {
-        settingsBox.value = { ...settingsBox.value, ...change };
-      },
-    }),
-  );
+  app.use(createAlertsRouter({ store, client: fakeClient(mail), publicDir }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const { port } = server.address() as AddressInfo;
@@ -103,10 +104,9 @@ async function syncNow(call: Caller) {
 }
 
 describe('round 4c on the review screen', () => {
-  it('a pension receipt asks for its funding account, and mapping it remembers the setting', async () => {
+  it('a pension receipt asks for its funding account, and mapping it saves the setting in the store', async () => {
     const store = folderStore();
-    const box = { value: {} as AlertSettings };
-    await withServer(store, box, async (call) => {
+    await withServer(store, async (call) => {
       const mtb = await call('POST', '/api/ledger/accounts', { name: 'Demo MTB', institution: 'Mutual Trust Bank', kind: 'bank', last4: '', openingBalance: '0', openingDate: '2026-01-01' });
       const job = await syncNow(call);
       expect(job.last.perSender.upension).toMatchObject({ queued: 1 });
@@ -118,7 +118,7 @@ describe('round 4c on the review screen', () => {
 
       const mapped = await call('POST', `/api/alerts/${row.id}/map`, { accountId: mtb.body.id });
       expect(mapped.status).toBe(200);
-      expect(box.value.pensionFundingAccountId).toBe(mtb.body.id);
+      expect(alertSettingsOf(await store.readAll())).toEqual({ pensionFundingAccountId: mtb.body.id });
 
       const after = await call('GET', '/api/alerts');
       expect(after.body.settings).toEqual({ pensionFundingAccountId: mtb.body.id });
@@ -133,11 +133,12 @@ describe('round 4c on the review screen', () => {
 
   it('offers "link to existing" for a receipt entered by hand, and linking books nothing new', async () => {
     const store = folderStore();
-    const box = { value: {} as AlertSettings };
-    await withServer(store, box, async (call) => {
+    await withServer(store, async (call) => {
       const mtb = await call('POST', '/api/ledger/accounts', { name: 'Demo MTB', institution: 'Mutual Trust Bank', kind: 'bank', last4: '', openingBalance: '0', openingDate: '2026-01-01' });
       const settingsSaved = await call('POST', '/api/alerts/settings', { pensionFundingAccountId: mtb.body.id });
       expect(settingsSaved.status).toBe(200);
+      expect(settingsSaved.body.undo).toBeTruthy();
+      expect(alertSettingsOf(await store.readAll())).toEqual({ pensionFundingAccountId: mtb.body.id });
       expect((await call('POST', '/api/alerts/settings', { pensionFundingAccountId: 'acc-nope' })).status).toBe(400);
       const manual = await call('POST', '/api/ledger/transactions', {
         type: 'transfer',
@@ -167,6 +168,26 @@ describe('round 4c on the review screen', () => {
       expect(again.last.totals.queued).toBe(0);
       expect((await call('GET', '/api/alerts')).body.counts).toMatchObject({ pending: 0, accepted: 1 });
     });
+  });
+
+  it('a cash withdrawal is suggested Cash, offered before it exists and made by the accept', async () => {
+    const store = folderStore();
+    await withServer(
+      store,
+      async (call) => {
+        await call('POST', '/api/ledger/accounts', { name: 'Demo BRAC', institution: 'BRAC Bank', kind: 'bank', last4: '4321', openingBalance: '0', openingDate: '2026-01-01' });
+        await syncNow(call);
+        const queue = await call('GET', '/api/alerts');
+        const [row] = queue.body.rows;
+        expect(row.categoryId).toBe('cat-expense-cash');
+        expect(queue.body.categories.find((c: { id: string }) => c.id === 'cat-expense-cash')).toMatchObject({ name: 'Cash', kind: 'expense' });
+        expect((await call('POST', '/api/alerts/accept', { ids: [row.id] })).body).toMatchObject({ accepted: 1, transactions: 1 });
+        const { ledger } = await readLedger(store);
+        expect(ledger.categories.filter((c) => c.name === 'Cash')).toHaveLength(1);
+        expect(ledger.transactions[0].categoryId).toBe('cat-expense-cash');
+      },
+      ATM_MAIL,
+    );
   });
 
   it('the review page offers the link button and the pension notes', () => {

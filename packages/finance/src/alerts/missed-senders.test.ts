@@ -11,7 +11,9 @@ import { TRANSFER_CATEGORY_ID } from '../ledger/model.js';
 import { amountOf, bodyLines, latinDigits } from './text.js';
 import { genericSkip } from './skip.js';
 import { parseAlert, SENDER_PARSERS } from './senders/index.js';
-import { acceptItems, linkToExisting, mapAccount, readQueue, sendBackToReview, skipItems } from './review.js';
+import { acceptItems, CASH_CATEGORY, linkToExisting, mapAccount, readQueue, sendBackToReview, skipItems } from './review.js';
+import { alertSettingsOf, migrateAlertSettings, setAlertSettings } from './settings.js';
+import { loadOrCreateConfig, openFinanceStore, updateConfig } from '../store/local.js';
 import { fetchPeriod, syncAlerts } from './sync.js';
 import { isSkip, type AlertMessage, type AlertRow, type ParseOutcome } from './types.js';
 
@@ -278,15 +280,15 @@ describe('AC-4c.2 a receipt is a transfer from the funding account', () => {
     const { store, sync } = setup([receipt('m-up-4', '2026-03-09T04:00:00Z')]);
     const mtb = await mtbAccount(store);
     await sync();
-    const settings = { pensionFundingAccountId: mtb.id };
-    const q = await readQueue(store, settings);
+    await setAlertSettings(store, { pensionFundingAccountId: mtb.id });
+    const q = await readQueue(store);
     expect(q.rows).toHaveLength(1);
     const [row] = q.rows;
     expect(row.match).toEqual({ accountId: mtb.id, reason: 'setting' });
     expect(row.categoryId).toBe(TRANSFER_CATEGORY_ID);
     expect(row.item.kind).toBe('transfer');
 
-    const result = await acceptItems(store, [row.item.id], {}, undefined, settings);
+    const result = await acceptItems(store, [row.item.id], {});
     expect(result).toMatchObject({ accepted: 1, transactions: 2 });
     const { ledger } = await readLedger(store);
     const pension = ledger.accounts.find((a) => a.name === 'Universal Pension')!;
@@ -306,10 +308,10 @@ describe('AC-4c.2 a receipt is a transfer from the funding account', () => {
     const { store, sync } = setup([receipt('m-up-5', '2026-03-09T04:00:00Z'), receipt('m-up-6', '2026-03-20T04:00:00Z')]);
     const mtb = await mtbAccount(store);
     await sync();
-    const settings = { pensionFundingAccountId: mtb.id };
-    const ids = (await readQueue(store, settings)).rows.map((r) => r.item.id);
-    await acceptItems(store, [ids[0]], {}, undefined, settings);
-    await acceptItems(store, [ids[1]], {}, undefined, settings);
+    await setAlertSettings(store, { pensionFundingAccountId: mtb.id });
+    const ids = (await readQueue(store)).rows.map((r) => r.item.id);
+    await acceptItems(store, [ids[0]], {});
+    await acceptItems(store, [ids[1]], {});
     const { ledger } = await readLedger(store);
     expect(ledger.accounts.filter((a) => a.name === 'Universal Pension')).toHaveLength(1);
     expect(ledger.transactions).toHaveLength(4);
@@ -334,6 +336,8 @@ describe('AC-4c.2 a receipt is a transfer from the funding account', () => {
     await mapAccount(store, row.item.id, mtb.id);
     const [mapped] = (await readQueue(store)).rows;
     expect(mapped.accountId).toBe(mtb.id);
+    // ... and saves the shared funding account, so later receipts need no choice.
+    expect(alertSettingsOf(await store.readAll())).toEqual({ pensionFundingAccountId: mtb.id });
   });
 });
 
@@ -357,8 +361,9 @@ describe('AC-4c.3 a receipt already entered by hand', () => {
 
   it('is flagged as a likely duplicate, with or without the funding account set', async () => {
     const { store, mtb, manual } = await withManualRow();
-    for (const settings of [{}, { pensionFundingAccountId: mtb.id }]) {
-      const rowsNow = (await readQueue(store, settings)).rows;
+    for (const funding of [null, mtb.id]) {
+      await setAlertSettings(store, { pensionFundingAccountId: funding });
+      const rowsNow = (await readQueue(store)).rows;
       expect(rowsNow.find((r) => r.item.sourceRef === 'm-up-8')!.duplicateOf?.id).toBe(manual.id);
       expect(rowsNow.find((r) => r.item.sourceRef === 'm-up-9')!.duplicateOf).toBeNull();
     }
@@ -366,14 +371,14 @@ describe('AC-4c.3 a receipt already entered by hand', () => {
 
   it('"link to existing" leaves exactly one transaction carrying the Gmail message id, and a rerun queues nothing', async () => {
     const { store, sync, mtb, manual, c, client } = await withManualRow();
-    const settings = { pensionFundingAccountId: mtb.id };
-    const row = (await readQueue(store, settings)).rows.find((r) => r.item.sourceRef === 'm-up-8')!;
-    await linkToExisting(store, row.item.id, row.duplicateOf!.id, undefined, settings);
+    await setAlertSettings(store, { pensionFundingAccountId: mtb.id });
+    const row = (await readQueue(store)).rows.find((r) => r.item.sourceRef === 'm-up-8')!;
+    await linkToExisting(store, row.item.id, row.duplicateOf!.id);
 
     const { ledger } = await readLedger(store);
     expect(ledger.transactions).toHaveLength(1);
     expect(ledger.transactions[0]).toMatchObject({ id: manual.id, source: 'manual', sourceRef: 'm-up-8', amountMinor: 450000 });
-    const q = await readQueue(store, settings);
+    const q = await readQueue(store);
     expect(q.rows.map((r) => r.item.sourceRef)).toEqual(['m-up-9']);
     expect(q.counts.accepted).toBe(1);
 
@@ -384,54 +389,202 @@ describe('AC-4c.3 a receipt already entered by hand', () => {
     expect(period.totals).toMatchObject({ queued: 0, restored: 0 });
     expect((await readLedger(store)).ledger.transactions).toHaveLength(1);
     // A linked transaction is not offered again.
-    expect((await readQueue(store, settings)).rows[0].duplicateOf).toBeNull();
+    expect((await readQueue(store)).rows[0].duplicateOf).toBeNull();
   });
 
   it('sending a linked row back to review unlinks the hand-entered transaction and never deletes it', async () => {
     const { store, mtb, manual } = await withManualRow();
-    const settings = { pensionFundingAccountId: mtb.id };
-    const row = (await readQueue(store, settings)).rows.find((r) => r.item.sourceRef === 'm-up-8')!;
-    await linkToExisting(store, row.item.id, manual.id, undefined, settings);
+    await setAlertSettings(store, { pensionFundingAccountId: mtb.id });
+    const row = (await readQueue(store)).rows.find((r) => r.item.sourceRef === 'm-up-8')!;
+    await linkToExisting(store, row.item.id, manual.id);
     await sendBackToReview(store, [row.item.id]);
     const { ledger } = await readLedger(store);
     expect(ledger.transactions).toHaveLength(1);
     expect(ledger.transactions[0]).toMatchObject({ id: manual.id, sourceRef: null });
-    expect((await readQueue(store, settings)).rows.find((r) => r.item.sourceRef === 'm-up-8')!.duplicateOf?.id).toBe(manual.id);
+    expect((await readQueue(store)).rows.find((r) => r.item.sourceRef === 'm-up-8')!.duplicateOf?.id).toBe(manual.id);
   });
 
   it('refuses to link to a transaction of another amount, or to one booked from an alert', async () => {
     const { store, mtb } = await withManualRow();
-    const settings = { pensionFundingAccountId: mtb.id };
+    await setAlertSettings(store, { pensionFundingAccountId: mtb.id });
     const [other] = await addTransaction(store, { type: 'transfer', date: '2026-03-20', fromAccountId: mtb.id, toAccountId: '', amount: '100', payee: 'Universal Pension' } as never);
-    const q = await readQueue(store, settings);
+    const q = await readQueue(store);
     const second = q.rows.find((r) => r.item.sourceRef === 'm-up-9')!;
-    await expect(linkToExisting(store, second.item.id, other.id, undefined, settings)).rejects.toThrow(/amounts differ/);
+    await expect(linkToExisting(store, second.item.id, other.id)).rejects.toThrow(/amounts differ/);
     const first = q.rows.find((r) => r.item.sourceRef === 'm-up-8')!;
     await skipItems(store, [first.item.id]);
-    await acceptItems(store, [second.item.id], {}, undefined, settings);
+    await acceptItems(store, [second.item.id], {});
     const booked = (await readLedger(store)).ledger.transactions.find((t) => t.source === 'alert')!;
-    await expect(linkToExisting(store, first.item.id, booked.id, undefined, settings)).rejects.toThrow(/no pending review item|entered by hand/);
+    await expect(linkToExisting(store, first.item.id, booked.id)).rejects.toThrow(/no pending review item|entered by hand/);
   });
 });
 
-describe('a card payment reported twice by Standard Chartered', () => {
-  it('pairs the payment confirmation with the account debit alert, and suggests a transfer for the debit', async () => {
-    const { store, sync } = setup([scbPayment('m-sp-3', '2026-03-12T16:44:00Z'), scbDebit('m-sd-1', '2026-03-12T16:45:00Z', '12-Mar-26')]);
-    await sync();
-    const q = await readQueue(store);
-    const pay = q.rows.find((r) => r.item.sourceRef === 'm-sp-3')!;
-    const debit = q.rows.find((r) => r.item.sourceRef === 'm-sd-1')!;
-    expect(pay.pairedWith).toMatchObject({ itemId: debit.item.id, status: 'pending' });
-    expect(debit.pairedWith).toMatchObject({ itemId: pay.item.id, status: 'pending' });
-    expect(debit.categoryId).toBe(TRANSFER_CATEGORY_ID);
-    expect(pay.categoryId).toBe(TRANSFER_CATEGORY_ID);
+describe('AC-4c.8 a card payment reported twice by Standard Chartered becomes one row', () => {
+  const pending = async (store: FinanceStore) => (await readQueue(store)).rows;
+
+  it('a matching debit alert and confirmation queue one transfer row carrying both message ids; accepting books one transaction; a rerun queues nothing', async () => {
+    const { store, sync, client, c } = setup([scbDebit('m-sd-1', '2026-03-12T16:45:00Z', '12-Mar-26'), scbPayment('m-sp-3', '2026-03-12T16:44:00Z')]);
+    const report = await sync();
+    expect(report.totals).toMatchObject({ queued: 1, merged: 1 });
+    const rowsNow = await pending(store);
+    expect(rowsNow).toHaveLength(1);
+    const [row] = rowsNow;
+    expect(row.item).toMatchObject({ sourceRef: 'm-sd-1', otherRefs: ['m-sp-3'], kind: 'transfer', payee: 'Standard Chartered card' });
+    expect(row.item.parsed).toMatchObject({ kind: 'transfer', counterpartTail: '5678', description: 'Credit card payment' });
+    expect(row.categoryId).toBe(TRANSFER_CATEGORY_ID);
+    expect(row.pairedWith).toBeNull();
+
+    const sc = await addAccount(store, { name: 'Demo SC account', institution: 'Standard Chartered', kind: 'bank', last4: '9012', openingBalance: '0', openingDate: '2026-01-01' });
+    expect(await acceptItems(store, [row.item.id])).toMatchObject({ accepted: 1, transactions: 1 });
+    const txs = (await readLedger(store)).ledger.transactions;
+    expect(txs).toHaveLength(1);
+    expect(txs[0]).toMatchObject({ accountId: sc.id, sourceRef: 'm-sd-1', categoryId: TRANSFER_CATEGORY_ID, amountMinor: 2500000 });
+
+    expect((await sync()).totals.queued).toBe(0);
+    const again = await fetchPeriod({ store, client, from: '2026-03-01', to: '2026-03-25', now: c.now, sleep: c.sleep, includeSkipped: true });
+    expect(again.totals).toMatchObject({ queued: 0, merged: 0, alreadySeen: 2 });
+    expect(await pending(store)).toHaveLength(0);
   });
 
-  it('does not pair different amounts', async () => {
+  it('merges whichever arrives first: a queued confirmation is replaced by the debit alert row', async () => {
+    const { store, client, c } = setup([scbDebit('m-sd-3', '2026-03-12T16:45:00Z', '12-Mar-26'), scbPayment('m-sp-5', '2026-03-12T16:44:00Z')]);
+    const run = (sender: string) => fetchPeriod({ store, client, from: '2026-03-01', to: '2026-03-20', senders: [sender], now: c.now, sleep: c.sleep });
+    expect((await run('scb-card-payment')).totals.queued).toBe(1);
+    expect((await run('scb')).totals).toMatchObject({ queued: 0, merged: 1 });
+    const rowsNow = await pending(store);
+    expect(rowsNow.map((r) => [r.item.sourceRef, r.item.otherRefs])).toEqual([['m-sd-3', ['m-sp-5']]]);
+    expect((await run('scb-card-payment')).totals).toMatchObject({ queued: 0, alreadySeen: 1 });
+  });
+
+  it('an already accepted debit alert is left as booked; the later confirmation counts as already have', async () => {
+    const { store, client, c } = setup([scbDebit('m-sd-4', '2026-03-12T16:45:00Z', '12-Mar-26'), scbPayment('m-sp-6', '2026-03-12T16:44:00Z')]);
+    await addAccount(store, { name: 'Demo SC account', institution: 'Standard Chartered', kind: 'bank', last4: '9012', openingBalance: '0', openingDate: '2026-01-01' });
+    const run = (sender: string) => fetchPeriod({ store, client, from: '2026-03-01', to: '2026-03-20', senders: [sender], now: c.now, sleep: c.sleep });
+    await run('scb');
+    const [debit] = await pending(store);
+    await acceptItems(store, [debit.item.id], { [debit.item.id]: { categoryId: 'cat-expense-other-expense' } });
+    const before = (await readLedger(store)).ledger.transactions;
+    expect((await run('scb-card-payment')).totals).toMatchObject({ queued: 0, merged: 0, alreadySeen: 1 });
+    expect((await readLedger(store)).ledger.transactions).toEqual(before);
+    expect(await pending(store)).toHaveLength(0);
+    expect((await run('scb-card-payment')).totals).toMatchObject({ queued: 0, alreadySeen: 1 });
+  });
+
+  it('a pair a day apart is not merged but stays paired', async () => {
+    const { store, sync } = setup([scbDebit('m-sd-5', '2026-03-13T04:00:00Z', '13-Mar-26'), scbPayment('m-sp-7', '2026-03-12T16:44:00Z')]);
+    await sync();
+    const rowsNow = await pending(store);
+    expect(rowsNow).toHaveLength(2);
+    expect(rowsNow.every((r) => r.pairedWith !== null)).toBe(true);
+  });
+
+  it('two debit alerts that both fit one confirmation are ambiguous: nothing is merged, the rows stay paired', async () => {
+    const { store, sync } = setup([
+      scbDebit('m-sd-6', '2026-03-12T10:00:00Z', '12-Mar-26'),
+      scbDebit('m-sd-7', '2026-03-12T16:45:00Z', '12-Mar-26'),
+      scbPayment('m-sp-8', '2026-03-12T16:44:00Z'),
+    ]);
+    const report = await sync();
+    expect(report.totals).toMatchObject({ queued: 3, merged: 0 });
+    const rowsNow = await pending(store);
+    expect(rowsNow.find((r) => r.item.sourceRef === 'm-sp-8')!.pairedWith).not.toBeNull();
+    expect(rowsNow.every((r) => !r.item.otherRefs?.length)).toBe(true);
+  });
+
+  it('does not merge different amounts', async () => {
     const { store, sync } = setup([scbPayment('m-sp-4', '2026-03-12T16:44:00Z'), scbDebit('m-sd-2', '2026-03-12T16:45:00Z', '12-Mar-26', '24999.00')]);
     await sync();
     const q = await readQueue(store);
+    expect(q.rows).toHaveLength(2);
     expect(q.rows.every((r) => r.pairedWith === null)).toBe(true);
     expect(q.rows.find((r) => r.item.sourceRef === 'm-sd-2')!.categoryId).not.toBe(TRANSFER_CATEGORY_ID);
+  });
+});
+
+describe('AC-4c.7 cash withdrawals are suggested the Cash category', () => {
+  async function withAtm(mail: FakeMail[]) {
+    const { store, sync } = setup(mail);
+    await addAccount(store, { name: 'Demo BRAC savings', institution: 'BRAC Bank', kind: 'bank', last4: '4321', openingBalance: '0', openingDate: '2026-01-01' });
+    await sync();
+    return store;
+  }
+  const cashEvents = async (store: FinanceStore) => (await store.readAll()).events.filter((e) => e.entity === 'category' && e.payload.id === CASH_CATEGORY.id).length;
+
+  it('suggests Cash, makes it on the first accept, and reuses it on the next', async () => {
+    const store = await withAtm([
+      bracCard('m-bc-10', '2026-03-12T15:12:00Z', '12-03-26 @ 09:10 PM'),
+      bracCard('m-bc-11', '2026-03-14T15:12:00Z', '14-03-26 @ 09:10 PM'),
+      bracCard('m-bc-12', '2026-03-15T06:00:00Z', '15-03-26 @ 11:59 AM', 'DEMO BOOKS DHAKA BD', '1,500.00'),
+    ]);
+    const q = await readQueue(store);
+    expect(q.cash).toEqual({ categoryId: CASH_CATEGORY.id, create: true });
+    const bySource = new Map(q.rows.map((r) => [r.item.sourceRef, r]));
+    expect(bySource.get('m-bc-10')!.suggestion).toMatchObject({ categoryId: CASH_CATEGORY.id, because: 'cash' });
+    expect(bySource.get('m-bc-12')!.categoryId).toBeNull();
+
+    await acceptItems(store, [bySource.get('m-bc-10')!.item.id]);
+    expect(await cashEvents(store)).toBe(1);
+    const { ledger } = await readLedger(store);
+    expect(ledger.categories.find((c) => c.id === CASH_CATEGORY.id)).toMatchObject({ name: 'Cash', kind: 'expense' });
+    expect(ledger.transactions[0]).toMatchObject({ categoryId: CASH_CATEGORY.id, amountMinor: 1200000 });
+
+    const next = (await readQueue(store)).rows.find((r) => r.item.sourceRef === 'm-bc-11')!;
+    expect(next.categoryId).toBe(CASH_CATEGORY.id);
+    await acceptItems(store, [next.item.id]);
+    expect(await cashEvents(store)).toBe(1);
+  });
+
+  it('accepting two withdrawals at once makes the category once', async () => {
+    const store = await withAtm([bracCard('m-bc-13', '2026-03-12T15:12:00Z', '12-03-26 @ 09:10 PM'), bracCard('m-bc-14', '2026-03-14T15:12:00Z', '14-03-26 @ 09:10 PM')]);
+    await acceptItems(store, (await readQueue(store)).rows.map((r) => r.item.id));
+    expect(await cashEvents(store)).toBe(1);
+    expect((await readLedger(store)).ledger.transactions.every((t) => t.categoryId === CASH_CATEGORY.id)).toBe(true);
+  });
+
+  it('a deleted or renamed Cash category is never recreated, and the suggestion is left empty', async () => {
+    for (const change of ['delete', 'rename'] as const) {
+      const store = await withAtm([bracCard('m-bc-15', '2026-03-12T15:12:00Z', '12-03-26 @ 09:10 PM'), bracCard('m-bc-16', '2026-03-14T15:12:00Z', '14-03-26 @ 09:10 PM')]);
+      const first = (await readQueue(store)).rows.find((r) => r.item.sourceRef === 'm-bc-15')!;
+      await acceptItems(store, [first.item.id]);
+      if (change === 'delete') await store.append([{ entity: 'category', op: 'delete', payload: { id: CASH_CATEGORY.id } }]);
+      else await store.append([{ entity: 'category', op: 'put', payload: { ...CASH_CATEGORY, name: 'Petty money' } }]);
+      const q = await readQueue(store);
+      expect(q.cash).toEqual({ categoryId: null, create: false });
+      const second = q.rows.find((r) => r.item.sourceRef === 'm-bc-16')!;
+      expect(second.categoryId).toBeNull();
+      await acceptItems(store, [second.item.id], { [second.item.id]: { categoryId: 'cat-expense-other-expense' } });
+      expect(await cashEvents(store)).toBe(2);
+    }
+  });
+});
+
+describe('AC-4c.9 the pension funding account is shared across devices', () => {
+  it('a value set on device A is read on device B', async () => {
+    const root = tempDir('shared');
+    const device = (id: string) => new FinanceStore({ backend: new FolderBackend(join(root, 'store'), id), deviceId: id, cacheDir: join(root, `.cache-${id}`), logger: quiet });
+    const a = device('dev-aaaaaaaaaaaa');
+    const b = device('dev-bbbbbbbbbbbb');
+    expect(alertSettingsOf(await b.readAll())).toEqual({ pensionFundingAccountId: null });
+    await setAlertSettings(a, { pensionFundingAccountId: 'acc-demo-1' });
+    expect(alertSettingsOf(await b.readAll())).toEqual({ pensionFundingAccountId: 'acc-demo-1' });
+    await setAlertSettings(b, { pensionFundingAccountId: null });
+    expect(alertSettingsOf(await a.readAll())).toEqual({ pensionFundingAccountId: null });
+  });
+
+  it('a value only in finance.config.json is moved into the store once, then removed from the file', async () => {
+    const home = tempDir('home');
+    const { store } = openFinanceStore({ home, defaults: { backend: 'folder' }, logger: quiet });
+    updateConfig(home, (cfg) => ({ ...cfg, pensionFundingAccountId: 'acc-demo-2' }));
+    expect(await migrateAlertSettings(store, home)).toBe('migrated');
+    expect(alertSettingsOf(await store.readAll())).toEqual({ pensionFundingAccountId: 'acc-demo-2' });
+    expect('pensionFundingAccountId' in loadOrCreateConfig(home)).toBe(false);
+    expect(await migrateAlertSettings(store, home)).toBe('none');
+
+    // A stale local value never overrides what the store already holds.
+    await setAlertSettings(store, { pensionFundingAccountId: 'acc-demo-3' });
+    updateConfig(home, (cfg) => ({ ...cfg, pensionFundingAccountId: 'acc-demo-2' }));
+    expect(await migrateAlertSettings(store, home)).toBe('dropped');
+    expect(alertSettingsOf(await store.readAll())).toEqual({ pensionFundingAccountId: 'acc-demo-3' });
+    expect((await store.readAll()).events.filter((e) => e.entity === 'setting')).toHaveLength(2);
   });
 });

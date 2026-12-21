@@ -28,6 +28,7 @@ import { entitiesOf, type EventPayload, type NewEvent } from '../store/events.js
 import type { FinanceStoreApi, ReadResult } from '../store/store.js';
 import { DEFAULT_CATEGORIES } from '../ledger/model.js';
 import type { AlertKind, AlertRow, Institution } from './types.js';
+import { alertSettingsEvent, alertSettingsOf, type AlertSettings } from './settings.js';
 
 export type ReviewStatus = 'pending' | 'accepted' | 'skipped' | 'warning';
 
@@ -63,13 +64,14 @@ export interface ReviewItem {
    * written. Sending the row back unlinks it instead of deleting it.
    */
   linked?: boolean;
+  /**
+   * Gmail message ids of other alerts about the same money, merged into this
+   * row (a card payment confirmation merged into the account debit alert), so
+   * none of them is queued again.
+   */
+  otherRefs?: string[];
 }
 
-/** Settings the queue needs from finance.config.json. */
-export interface AlertSettings {
-  /** The account Universal Pension contributions are paid from; unset means every receipt asks for it. */
-  pensionFundingAccountId?: string | null;
-}
 
 export interface Rule {
   id: string;
@@ -216,16 +218,42 @@ function isPensionRow(item: Pick<ReviewItem, 'institution'>): boolean {
 // ---------------------------------------------------------------------------
 
 const FEES_CATEGORY_ID = 'cat-expense-fees-and-charges';
+
+/** The expense category a cash withdrawal is suggested; made on the first accept that needs it. */
+export const CASH_CATEGORY: Readonly<Category> = Object.freeze({ id: 'cat-expense-cash', name: 'Cash', kind: 'expense' as const, parentId: null });
+
+/**
+ * Where the Cash category stands: an expense category named "Cash" to use;
+ * none yet and never made, so the first accept makes it; or made once and
+ * since renamed or deleted, when nothing is suggested and nothing recreates it.
+ */
+export interface CashCategory {
+  categoryId: string | null;
+  /** True when the suggestion names CASH_CATEGORY, which the first accept creates. */
+  create: boolean;
+}
+
+export function cashCategoryOf(read: ReadResult, categories: readonly Category[]): CashCategory {
+  const named = categories.find((c) => c.kind === 'expense' && c.name.trim().toLowerCase() === 'cash');
+  if (named) return { categoryId: named.id, create: false };
+  const madeBefore = read.events.some((e) => e.entity === 'category' && e.payload.id === CASH_CATEGORY.id);
+  if (madeBefore || categories.some((c) => c.id === CASH_CATEGORY.id)) return { categoryId: null, create: false };
+  return { categoryId: CASH_CATEGORY.id, create: true };
+}
+
+function isCashWithdrawal(item: ReviewItem): boolean {
+  return item.kind === 'expense' && item.direction === 'out' && item.parsed?.channel === 'cash';
+}
 const TRANSFER_WORDS = /\bbkash\b|\bnagad\b|\brocket\b|card (bill )?payment|credit card payment|own account/i;
 
 export interface Suggestion {
   categoryId: string | null;
-  because: 'transfer' | 'fee' | 'rule' | 'keyword' | null;
+  because: 'transfer' | 'fee' | 'rule' | 'keyword' | 'cash' | null;
   ruleId: string | null;
 }
 
 /** A category suggestion; Kuntal confirms it on the review screen. */
-export function suggestCategory(item: ReviewItem, rules: readonly Rule[], categories: readonly Category[]): Suggestion {
+export function suggestCategory(item: ReviewItem, rules: readonly Rule[], categories: readonly Category[], cashCategoryId: string | null = null): Suggestion {
   const has = (id: string) => categories.some((c) => c.id === id);
   const direction = item.direction ?? 'out';
   if (item.kind === 'transfer' && has(TRANSFER_CATEGORY_ID)) return { categoryId: TRANSFER_CATEGORY_ID, because: 'transfer', ruleId: null };
@@ -245,6 +273,7 @@ export function suggestCategory(item: ReviewItem, rules: readonly Rule[], catego
     }
     return { categoryId: category.id, because: 'rule', ruleId: rule.id };
   }
+  if (isCashWithdrawal(item)) return { categoryId: cashCategoryId, because: cashCategoryId ? 'cash' : null, ruleId: null };
   if (TRANSFER_WORDS.test(text) && has(TRANSFER_CATEGORY_ID)) return { categoryId: TRANSFER_CATEGORY_ID, because: 'keyword', ruleId: null };
   return { categoryId: null, because: null, ruleId: null };
 }
@@ -307,8 +336,8 @@ export function pensionDuplicate(
 }
 
 /** The Standard Chartered senders that report the same card payment twice: the account debit alert, and the card payment confirmation. */
-const SCB_ACCOUNT_ALERTS = 'scb';
-const SCB_CARD_PAYMENTS = 'scb-card-payment';
+export const SCB_ACCOUNT_ALERTS = 'scb';
+export const SCB_CARD_PAYMENTS = 'scb-card-payment';
 
 /** Another row about the same money: today, a card payment confirmation and the account debit alert for it. */
 export interface PairedRow {
@@ -331,9 +360,11 @@ export function pairedRow(item: ReviewItem, items: readonly ReviewItem[]): Paire
   const other = item.senderId === SCB_CARD_PAYMENTS ? SCB_ACCOUNT_ALERTS : item.senderId === SCB_ACCOUNT_ALERTS ? SCB_CARD_PAYMENTS : null;
   const tail = item.parsed?.accountTail ?? null;
   if (!other || !tail || item.amountMinor === null || !item.date || item.direction !== 'out' || item.parsed?.accountType !== 'bank') return null;
+  if (item.otherRefs?.length) return null;
   const hit = items.find(
     (i) =>
       i.senderId === other &&
+      !i.otherRefs?.length &&
       i.id !== item.id &&
       (i.status === 'pending' || i.status === 'accepted') &&
       i.parsed?.accountTail === tail &&
@@ -344,6 +375,70 @@ export function pairedRow(item: ReviewItem, items: readonly ReviewItem[]): Paire
       daysBetween(i.date, item.date!) <= 1,
   );
   return hit ? { itemId: hit.id, status: hit.status, date: hit.date!, description: hit.parsed?.description ?? '' } : null;
+}
+
+function otherCardSender(item: ReviewItem): string | null {
+  return item.senderId === SCB_CARD_PAYMENTS ? SCB_ACCOUNT_ALERTS : item.senderId === SCB_ACCOUNT_ALERTS ? SCB_CARD_PAYMENTS : null;
+}
+
+/** The same card payment seen by both senders: same account tail, bank, out, same amount, same Asia/Dhaka day. */
+function sameCardPayment(a: ReviewItem, b: ReviewItem): boolean {
+  return (
+    a.id !== b.id &&
+    a.parsed?.accountType === 'bank' &&
+    b.parsed?.accountType === 'bank' &&
+    a.parsed.accountTail !== null &&
+    a.parsed.accountTail === b.parsed.accountTail &&
+    a.direction === 'out' &&
+    b.direction === 'out' &&
+    a.amountMinor !== null &&
+    a.amountMinor === b.amountMinor &&
+    a.date !== null &&
+    a.date === b.date
+  );
+}
+
+export type CardPaymentMerge =
+  | { kind: 'none' }
+  /** The other alert was already accepted: it is left as booked, only noting this message so it is never queued. */
+  | { kind: 'already'; update: ReviewItem }
+  /** One row in place of both: `keep` is put, `remove` (a row queued earlier) is deleted. */
+  | { kind: 'merged'; keep: ReviewItem; remove: string | null };
+
+/**
+ * A Standard Chartered card payment confirmation and the account debit alert
+ * for the same payment become one row: the debit alert's, as a transfer to
+ * the card, carrying the confirmation's message id in `otherRefs`. Only when
+ * exactly one row of the other sender fits and nothing else of this sender
+ * fits it; any other case is left for the review screen to pair.
+ */
+export function mergeCardPayment(item: ReviewItem, items: Iterable<ReviewItem>): CardPaymentMerge {
+  const other = otherCardSender(item);
+  if (!other || item.status !== 'pending') return { kind: 'none' };
+  const live = [...items].filter((i) => (i.status === 'pending' || i.status === 'accepted') && !i.otherRefs?.length);
+  const fits = live.filter((i) => i.senderId === other && sameCardPayment(item, i));
+  if (fits.length !== 1) return { kind: 'none' };
+  const match = fits[0];
+  const rivals = live.filter((i) => i.senderId === item.senderId && i.id !== item.id && sameCardPayment(match, i));
+  if (rivals.length) return { kind: 'none' };
+  if (match.status === 'accepted') return { kind: 'already', update: { ...match, otherRefs: [...(match.otherRefs ?? []), item.messageId] } };
+  const [debit, confirmation] = item.senderId === SCB_ACCOUNT_ALERTS ? [item, match] : [match, item];
+  const untouchedPayee = debit.payee === (debit.parsed?.payee ?? '');
+  const keep: ReviewItem = {
+    ...debit,
+    kind: 'transfer',
+    payee: untouchedPayee ? confirmation.payee : debit.payee,
+    parsed: debit.parsed && {
+      ...debit.parsed,
+      kind: 'transfer',
+      payee: confirmation.parsed?.payee ?? debit.parsed.payee,
+      counterpartTail: confirmation.parsed?.counterpartTail ?? null,
+      description: 'Credit card payment',
+    },
+    warnings: [...new Set([...debit.warnings, ...confirmation.warnings])],
+    otherRefs: [confirmation.messageId],
+  };
+  return { kind: 'merged', keep, remove: match === confirmation ? confirmation.id : null };
 }
 
 // ---------------------------------------------------------------------------
@@ -365,18 +460,21 @@ export interface QueueRow {
 
 export interface AlertQueue {
   view: LedgerView;
+  cash: CashCategory;
   rows: QueueRow[];
   warnings: ReviewItem[];
   rules: Rule[];
   counts: { pending: number; warnings: number; accepted: number; skipped: number };
 }
 
-export function queueOf(read: ReadResult, settings: AlertSettings = {}): AlertQueue {
+export function queueOf(read: ReadResult): AlertQueue {
   const view = ledgerOf(read);
+  const settings = alertSettingsOf(read);
   const items = entitiesOf<ReviewItem>(read.state, 'reviewItem');
   const rules = entitiesOf<Rule>(read.state, 'rule');
   const accounts = view.ledger.accounts as MatchableAccount[];
   const pensionAccount = pensionAccountOf(accounts);
+  const cash = cashCategoryOf(read, view.ledger.categories);
   const rows = items
     .filter((i) => i.status === 'pending')
     .map((item) => {
@@ -388,7 +486,7 @@ export function queueOf(read: ReadResult, settings: AlertSettings = {}): AlertQu
           : matchAccount(item, accounts);
       const accountId = item.accountId ?? match.accountId;
       const pairedWith = pairedRow(item, items);
-      let suggestion = suggestCategory(item, rules, view.ledger.categories);
+      let suggestion = suggestCategory(item, rules, view.ledger.categories, cash.categoryId);
       // An account debit that a card payment confirmation explains is a transfer to the card, not spending.
       if (pairedWith && item.senderId === SCB_ACCOUNT_ALERTS && item.categoryId === null && view.ledger.categories.some((c) => c.id === TRANSFER_CATEGORY_ID)) {
         suggestion = { categoryId: TRANSFER_CATEGORY_ID, because: 'transfer', ruleId: null };
@@ -408,6 +506,7 @@ export function queueOf(read: ReadResult, settings: AlertSettings = {}): AlertQu
     .sort((a, b) => ((a.item.date ?? '') < (b.item.date ?? '') ? 1 : (a.item.date ?? '') > (b.item.date ?? '') ? -1 : a.item.id < b.item.id ? -1 : 1));
   return {
     view,
+    cash,
     rows,
     warnings: items.filter((i) => i.status === 'warning').sort((a, b) => (a.queuedAt < b.queuedAt ? 1 : -1)),
     rules,
@@ -420,8 +519,8 @@ export function queueOf(read: ReadResult, settings: AlertSettings = {}): AlertQu
   };
 }
 
-export async function readQueue(store: FinanceStoreApi, settings: AlertSettings = {}): Promise<AlertQueue> {
-  return queueOf(await store.readAll(), settings);
+export async function readQueue(store: FinanceStoreApi): Promise<AlertQueue> {
+  return queueOf(await store.readAll());
 }
 
 // ---------------------------------------------------------------------------
@@ -461,7 +560,7 @@ function str(value: unknown, label: string, max: number): string {
 }
 
 /** Applies an edit to a pending item; unknown ids and bad values are refused. */
-function applyEdit(item: ReviewItem, edit: ItemEdit, view: LedgerView): ReviewItem {
+function applyEdit(item: ReviewItem, edit: ItemEdit, view: LedgerView, creatable: readonly string[] = []): ReviewItem {
   const next = { ...item };
   if (edit.date !== undefined) {
     if (!isCalendarDate(edit.date)) throw new LedgerInputError('date must be YYYY-MM-DD');
@@ -488,11 +587,16 @@ function applyEdit(item: ReviewItem, edit: ItemEdit, view: LedgerView): ReviewIt
   if (edit.toAccountId !== undefined) next.toAccountId = accountRef(edit.toAccountId, 'to account');
   if (edit.categoryId !== undefined) {
     if (edit.categoryId === null || edit.categoryId === '') next.categoryId = null;
-    else if (typeof edit.categoryId !== 'string' || !view.ledger.categories.some((c) => c.id === edit.categoryId)) {
+    else if (typeof edit.categoryId !== 'string' || !(view.ledger.categories.some((c) => c.id === edit.categoryId) || creatable.includes(edit.categoryId))) {
       throw new LedgerInputError('category does not exist');
     } else next.categoryId = edit.categoryId;
   }
   return next;
+}
+
+/** Category ids an accept may use before they exist: the Cash category, until it is first made. */
+function creatableOf(queue: AlertQueue): string[] {
+  return queue.cash.create ? [CASH_CATEGORY.id] : [];
 }
 
 function pendingOrThrow(queue: AlertQueue, id: string): QueueRow {
@@ -502,9 +606,9 @@ function pendingOrThrow(queue: AlertQueue, id: string): QueueRow {
 }
 
 /** Saves edits to pending items without deciding them. */
-export async function editItems(store: FinanceStoreApi, edits: Record<string, ItemEdit>, settings: AlertSettings = {}): Promise<number> {
-  const queue = await readQueue(store, settings);
-  const events = Object.entries(edits).map(([id, edit]) => put('reviewItem', applyEdit(pendingOrThrow(queue, id).item, edit, queue.view)));
+export async function editItems(store: FinanceStoreApi, edits: Record<string, ItemEdit>): Promise<number> {
+  const queue = await readQueue(store);
+  const events = Object.entries(edits).map(([id, edit]) => put('reviewItem', applyEdit(pendingOrThrow(queue, id).item, edit, queue.view, creatableOf(queue))));
   if (events.length) await store.append(events);
   return events.length;
 }
@@ -527,10 +631,9 @@ export async function acceptItems(
   ids: readonly string[],
   edits: Record<string, ItemEdit> = {},
   now: () => Date = () => new Date(),
-  settings: AlertSettings = {},
 ): Promise<DecisionResult> {
   if (!ids.length) throw new LedgerInputError('choose at least one row');
-  const queue = await readQueue(store, settings);
+  const queue = await readQueue(store);
   const { view } = queue;
   const byRef = new Map(view.ledger.transactions.map((t) => [t.sourceRef, t]));
   const cats = view.ledger.categories;
@@ -546,9 +649,10 @@ export async function acceptItems(
   };
   const result: DecisionResult = { accepted: 0, skipped: 0, transactions: 0, alreadyBooked: 0 };
   const at = nowIso(now);
+  let cashMade = false;
   for (const id of new Set(ids)) {
     const row = pendingOrThrow(queue, id);
-    const item = applyEdit(row.item, edits[id] ?? {}, view);
+    const item = applyEdit(row.item, edits[id] ?? {}, view, creatableOf(queue));
     const where = `${item.date ?? 'undated'} ${item.payee || INSTITUTION_LABELS[item.institution]}`;
     const existing = byRef.get(item.sourceRef);
     if (existing) {
@@ -562,7 +666,13 @@ export async function acceptItems(
     if (item.amountMinor === null) throw new LedgerInputError(`${where}: enter the amount in BDT first`);
     if (!item.date || !item.direction) throw new LedgerInputError(`${where}: the row has no date or direction`);
     const categoryId = item.categoryId ?? row.suggestion.categoryId;
-    const category = categoryId ? cats.find((c) => c.id === categoryId) : undefined;
+    let category = categoryId ? cats.find((c) => c.id === categoryId) : undefined;
+    if (!category && categoryId === CASH_CATEGORY.id && queue.cash.create) {
+      // Made once, by the first accept that uses it.
+      category = { ...CASH_CATEGORY };
+      if (!cashMade) events.push(put('category', category));
+      cashMade = true;
+    }
     const transfer = category?.kind === 'transfer';
     try {
       checkCategoryFits(category, item.direction, transfer);
@@ -615,9 +725,8 @@ export async function linkToExisting(
   itemId: string,
   transactionId: string,
   now: () => Date = () => new Date(),
-  settings: AlertSettings = {},
 ): Promise<{ linked: number }> {
-  const queue = await readQueue(store, settings);
+  const queue = await readQueue(store);
   const row = pendingOrThrow(queue, itemId);
   const tx = queue.view.ledger.transactions.find((t) => t.id === transactionId);
   if (!tx) throw new LedgerInputError(`no transaction with id ${transactionId}`, 404);
@@ -653,8 +762,9 @@ export async function skipItems(store: FinanceStoreApi, ids: readonly string[], 
  * account (`alertKeys`) so later alerts match by themselves, and applied to
  * every pending row with the same institution and number.
  */
-export async function mapAccount(store: FinanceStoreApi, itemId: string, accountId: string, settings: AlertSettings = {}): Promise<number> {
-  const queue = await readQueue(store, settings);
+export async function mapAccount(store: FinanceStoreApi, itemId: string, accountId: string): Promise<number> {
+  const read = await store.readAll();
+  const queue = queueOf(read);
   const row = pendingOrThrow(queue, itemId);
   const account = queue.view.ledger.accounts.find((a) => a.id === accountId) as MatchableAccount | undefined;
   if (!account) throw new LedgerInputError('account does not exist');
@@ -674,6 +784,8 @@ export async function mapAccount(store: FinanceStoreApi, itemId: string, account
     (r) => r.item.id === itemId || (tail && r.item.institution === row.item.institution && r.item.parsed?.accountTail === tail && !r.item.accountId),
   );
   for (const r of same) events.push(put('reviewItem', { ...r.item, accountId }));
+  // A pension receipt has no account number to remember: the choice becomes the shared pension funding account.
+  if (isPensionRow(row.item)) events.push(alertSettingsEvent(read, { pensionFundingAccountId: accountId }));
   await store.append(events);
   return same.length;
 }
@@ -683,9 +795,8 @@ export async function createAccountForItem(
   store: FinanceStoreApi,
   itemId: string,
   input: Parameters<typeof buildAccount>[0],
-  settings: AlertSettings = {},
 ): Promise<string> {
-  const queue = await readQueue(store, settings);
+  const queue = await readQueue(store);
   const row = pendingOrThrow(queue, itemId);
   const tail = row.item.parsed?.accountTail ?? null;
   const account: MatchableAccount = buildAccount({
@@ -695,7 +806,7 @@ export async function createAccountForItem(
   });
   if (tail) account.alertKeys = [alertKey(row.item.institution, tail)];
   await store.append([...seedCategories(queue.view), put('account', account)]);
-  await mapAccount(store, itemId, account.id, settings);
+  await mapAccount(store, itemId, account.id);
   return account.id;
 }
 
@@ -823,12 +934,11 @@ export async function splitItem(
   parts: readonly SplitPart[],
   edit: ItemEdit = {},
   now: () => Date = () => new Date(),
-  settings: AlertSettings = {},
 ): Promise<{ transactions: number }> {
   if (!Array.isArray(parts) || parts.length < 2) throw new LedgerInputError('a split needs at least two parts');
   if (parts.length > 20) throw new LedgerInputError('at most 20 parts');
   const read = await store.readAll();
-  const queue = queueOf(read, settings);
+  const queue = queueOf(read);
   const item0 = itemsOf(read).get(id);
   if (!item0 || (item0.status !== 'pending' && item0.status !== 'accepted')) throw new LedgerInputError(`no pending or accepted review row with id ${id}`, 404);
   const { view } = queue;
