@@ -46,6 +46,8 @@
     if (row.accountMatch === 'mapped') return 'mapped earlier';
     if (row.accountMatch === 'several') return 'several accounts fit; choose one';
     if (row.accountMatch === 'no-number') return 'the alert shows no number';
+    if (row.accountMatch === 'setting') return 'the account the pension is paid from';
+    if (row.accountMatch === 'no-funding') return 'choose the account the pension is paid from; later receipts use it too';
     if (row.accountMatch === 'none') return 'no account for ' + row.institutionLabel + (row.accountTail ? ' ··' + row.accountTail : '') + ': choose or create one';
     return '';
   }
@@ -79,7 +81,7 @@
       return;
     }
     if (!value) return;
-    if (row.accountMatch === 'none' || row.accountMatch === 'several' || row.accountMatch === 'no-number') {
+    if (row.accountMatch === 'none' || row.accountMatch === 'several' || row.accountMatch === 'no-number' || row.accountMatch === 'no-funding' || row.accountMatch === 'setting') {
       // Remembered on the account, and applied to every waiting row with this number.
       I.act(I.api('POST', '/api/alerts/' + encodeURIComponent(row.id) + '/map', { accountId: value }), function (r) { return 'Mapped ' + r.mapped + (r.mapped === 1 ? ' row' : ' rows'); }, load, 'rv-error').catch(function () {});
     }
@@ -250,7 +252,19 @@
       inputs[row.id] = { payee: payee, amount: amountInput, account: account, category: category };
 
       var flags = [];
-      if (row.duplicateOf) flags.push(el('div', { className: 'k-note', text: 'Likely already entered by hand: ' + I.niceDate(row.duplicateOf.date) + ' ' + (row.duplicateOf.payee || '') + ' ' + I.moneyText(row.duplicateOf.amount) }));
+      if (row.duplicateOf) {
+        var dupNote = el('div', { className: 'k-note', text: 'Likely already entered by hand: ' + I.niceDate(row.duplicateOf.date) + ' ' + (row.duplicateOf.payee || '') + ' ' + I.moneyText(row.duplicateOf.amount) + ' ' });
+        if (row.duplicateOf.linkable) {
+          var link = el('button', { type: 'button', className: 'k-btn k-btn-ghost k-btn-sm', text: 'Link to existing' });
+          link.title = 'Keep the transaction entered by hand, mark this alert as booked by it, and book nothing new';
+          link.addEventListener('click', function () {
+            I.act(I.api('POST', '/api/alerts/' + encodeURIComponent(row.id) + '/link', { transactionId: row.duplicateOf.id }), 'Linked ' + rowLabel(row) + ' to the existing transaction', load, 'rv-error').catch(function () {});
+          });
+          dupNote.appendChild(link);
+        }
+        flags.push(dupNote);
+      }
+      if (row.pairedWith) flags.push(el('div', { className: 'k-note', text: 'The same money as the ' + (row.pairedWith.description || 'other alert') + ' of ' + I.niceDate(row.pairedWith.date) + (row.pairedWith.status === 'accepted' ? ' (already accepted)' : ' (also waiting)') + ': keep one, skip the other' }));
       row.warnings.forEach(function (w) { flags.push(el('div', { className: 'k-note', text: w })); });
 
       var accept = el('button', { type: 'button', className: 'k-btn k-btn-sm', text: 'Accept' });
